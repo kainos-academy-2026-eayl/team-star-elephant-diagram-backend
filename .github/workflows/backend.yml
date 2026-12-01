@@ -7,23 +7,9 @@ on:
   pull_request:
     branches:
       - main
-  workflow_dispatch:
-    inputs:
-      backend_image_tag:
-        description: Existing backend image tag in the production ACR
-        required: true
-        type: string
-      frontend_image_tag:
-        description: Existing frontend image tag in the production ACR
-        required: true
-        type: string
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'terraform-prod' || format('backend-{0}', github.run_id) }}
-  cancel-in-progress: false
 
 jobs:
   build:
@@ -80,7 +66,7 @@ jobs:
 
   terraform-deploy:
     concurrency:
-      group: terraform-dev
+      group: ${{ vars.PROD_PLAN_ONLY == 'true' && 'terraform-prod' || 'terraform-dev' }}
       cancel-in-progress: false
     defaults:
       run:
@@ -89,7 +75,7 @@ jobs:
       contents: read
       id-token: write
     env:
-      ENVIRONMENT: dev
+      ENVIRONMENT: ${{ vars.PROD_PLAN_ONLY == 'true' && 'prod' || 'dev' }}
       ARM_USE_OIDC: "true"
       ARM_CLIENT_ID: ${{ secrets.CLIENT_ID }}
       ARM_TENANT_ID: ${{ secrets.TENANT_ID }}
@@ -143,115 +129,5 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
   
       - name: Terraform Apply
-        run: terraform apply -input=false tfplan
-
-  terraform-prod-plan:
-    name: Terraform Prod Plan
-    needs: build
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: my-infrastructure
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      ARM_USE_OIDC: "true"
-      ARM_CLIENT_ID: ${{ secrets.CLIENT_ID }}
-      ARM_TENANT_ID: ${{ secrets.TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ secrets.SUBSCRIPTION_ID }}
-      TF_VAR_backend_image_tag: ${{ inputs.backend_image_tag }}
-      TF_VAR_frontend_image_tag: ${{ inputs.frontend_image_tag }}
-    outputs:
-      terraform-version: ${{ steps.terraform-version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Check production planning credentials
-        run: |
-          if [ -z "$ARM_CLIENT_ID" ] || [ -z "$ARM_TENANT_ID" ] || [ -z "$ARM_SUBSCRIPTION_ID" ]; then
-            echo "::error::Set CLIENT_ID, TENANT_ID, and SUBSCRIPTION_ID as repository secrets."
-            exit 1
-          fi
-
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_wrapper: false
-
-      - name: Record Terraform version
-        id: terraform-version
-        run: echo "version=$(terraform version -json | jq -r '.terraform_version')" >> "$GITHUB_OUTPUT"
-
-      - name: Terraform Init
-        run: terraform init -input=false -lockfile=readonly -backend-config="key=backend-prod.tfstate"
-
-      - name: Terraform Validate
-        run: terraform validate
-
-      - name: Terraform Plan
-        run: terraform plan -input=false -no-color -var-file=prod.tfvars -out=tfplan
-
-      - name: Publish plan to job summary
-        run: |
-          terraform show -no-color tfplan > plan.txt
-          {
-            echo '### Production Terraform plan awaiting approval'
-            echo
-            echo 'State: `backend-prod.tfstate`. Review this plan before approving the `prod` deployment.'
-            echo
-            echo 'The preview below is limited to 60,000 bytes. Download the prod-plan artifact for the full plan.txt.'
-            echo
-            echo '```'
-            head -c 60000 plan.txt
-            echo
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Save production plan
-        uses: actions/upload-artifact@v4
-        with:
-          name: prod-plan
-          path: |
-            my-infrastructure/tfplan
-            my-infrastructure/plan.txt
-          if-no-files-found: error
-          retention-days: 1
-
-  terraform-prod-apply:
-    name: Approve and apply Terraform Prod Plan
-    needs: terraform-prod-plan
-    runs-on: ubuntu-latest
-    environment: prod
-    defaults:
-      run:
-        working-directory: my-infrastructure
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      ARM_USE_OIDC: "true"
-      ARM_CLIENT_ID: ${{ secrets.CLIENT_ID }}
-      ARM_TENANT_ID: ${{ secrets.TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ secrets.SUBSCRIPTION_ID }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: ${{ needs.terraform-prod-plan.outputs.terraform-version }}
-          terraform_wrapper: false
-
-      - name: Download approved production plan
-        uses: actions/download-artifact@v4
-        with:
-          name: prod-plan
-          path: my-infrastructure
-
-      - name: Terraform Init
-        run: terraform init -input=false -lockfile=readonly -backend-config="key=backend-prod.tfstate"
-
-      - name: Apply approved production plan
+        if: ${{ vars.PROD_PLAN_ONLY != 'true' }}
         run: terraform apply -input=false tfplan
