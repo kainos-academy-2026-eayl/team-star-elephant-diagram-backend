@@ -78,7 +78,7 @@ resource "azurerm_container_app_environment" "app" {
   public_network_access      = "Enabled"
   tags                       = local.common_tags
   log_analytics_workspace_id = azurerm_log_analytics_workspace.monitoring.id
-  log_destination            = "log_analytics"
+  logs_destination            = "log_analytics"
 }
 
 resource "azurerm_container_app" "backend" {
