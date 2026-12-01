@@ -59,12 +59,8 @@ This names the image locally; it does not push it to Docker Hub.
 The [backend GitHub Actions workflow](.github/workflows/backend.yml) publishes
 images to ACR on pushes to `main` as
 `<ACR_LOGIN_SERVER>/backend:<environment>-<full-commit-SHA>`.
-The publishing job explicitly selects `TF_WORKSPACE: default`, giving tags
-such as `dev-<full-commit-SHA>`. The tag mapping matches Terraform:
-`default` maps to `dev`, while `test` and `prod` keep their names.
-Unsupported workspace names fail the publishing step.
-This workspace selection is pipeline configuration, not automatic detection
-of a local Terraform workspace.
+The publishing job explicitly selects `ENVIRONMENT: dev`, giving tags
+such as `dev-<full-commit-SHA>`.
 
 The backend repository's GitHub Actions variables `BACKEND_IMAGE_TAG` and
 `FRONTEND_IMAGE_TAG` select the existing ACR image tags used by Terraform plan
@@ -79,13 +75,63 @@ For local Terraform commands, provide the same values through
 `TF_VAR_backend_image_tag` and `TF_VAR_frontend_image_tag` (or Terraform's
 other variable input mechanisms). Both values are required.
 
-The Terraform deployment job uses the `terraform-default` concurrency group
+The Terraform deployment job uses the `terraform-dev` concurrency group
 to prevent overlapping dev deployments within this repository. An active
 deployment is not cancelled when another run arrives. GitHub Actions keeps
 at most one pending job in the group; newer pending jobs replace older ones,
 so this is not a FIFO deployment queue. Azure remote state locking remains
 enabled to protect against Terraform runs outside this workflow.
-This does not add test or production deployments.
+
+### Manual production deployment
+
+The same workflow supports a manual production plan and approval-gated apply.
+Configure this in the backend repository before running it:
+
+1. Use the existing GitHub environment named `prod`. The plan job has no
+   environment so the plan is available before approval. In `prod`, configure
+   **Required reviewers**, enable **Prevent self-review**, and disable
+   administrator bypass where available. Referencing an environment in YAML
+   does not itself require approval. If your repository's GitHub plan does not
+   support required reviewers, do not use this workflow for production until
+   an equivalent protection is available.
+2. Reuse the repository secrets `CLIENT_ID`, `TENANT_ID`, and `SUBSCRIPTION_ID`
+   targeting the production subscription. The plan job cannot access secrets
+   stored only in an environment. Configure Azure OIDC federated credentials
+   for the branch subject
+   `repo:<owner>/<repository>:ref:refs/heads/main`.
+   The apply job uses the same secret names after `prod` approval; any secrets
+   with those names in `prod` override the repository values and must target
+   the same tenant and subscription. Configure its OIDC subject as
+   `repo:<owner>/<repository>:environment:prod`.
+   The identity needs state access (including state locking), permissions to
+   read production resources, and permissions to apply the planned changes.
+   Restrict the `prod` environment to `main`. Repository secrets are not
+   protected by environment approvals, so protect `main` and restrict who can
+   change workflows. No `prod-plan` GitHub environment is needed.
+3. Ensure both selected application images and `postgres:17-alpine` already
+   exist in the production ACR. This manual path does not publish images.
+4. Open **Actions > Backend CI/CD > Run workflow**, select `main`, and enter
+   `backend_image_tag` and `frontend_image_tag` as tags only.
+5. After tests and the build pass, review **Terraform Prod Plan** in the run
+   summary. It uses `prod.tfvars` and the separate `backend-prod.tfstate` key.
+   The summary preview is limited to 60,000 bytes; the `prod-plan` artifact
+   includes the full `plan.txt` and the saved binary plan.
+6. Use **Review deployments** to approve `prod` only after checking that plan.
+   The apply job downloads that exact saved plan and uses the same Terraform
+   version and committed provider lockfile; it does not generate a new plan.
+
+Production runs are serialized across planning, approval, and apply using the
+`terraform-prod` workflow concurrency group. Existing automatic dev deployments
+remain unchanged. Other tools can still update production state while approval
+is pending; if the saved plan becomes stale, start a new run and review the new
+plan rather than bypassing Terraform's checks.
+
+Plan artifacts can contain sensitive values and are retained for one day.
+Approve within that window or start a fresh run. The job summary also exposes
+non-redacted plan output to repository readers; do not put secrets in ordinary
+Terraform values or outputs. Applying production changes can replace the
+PostgreSQL sidecar and erase its ephemeral data; arrange a backup before
+approval.
 
 From this backend directory, build the [Dockerfile](Dockerfile):
 
