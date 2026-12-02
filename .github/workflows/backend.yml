@@ -10,12 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       backend_image_tag:
-        description: "Backend image tag already in prod ACR (tag only, e.g. dev-<sha>)"
-        required: true
+        description: "Backend image tag (leave blank to use latest from dev ACR; dev-* is promoted as prod-*)"
+        required: false
         type: string
       frontend_image_tag:
-        description: "Frontend image tag already in prod ACR (tag only, e.g. <sha>)"
-        required: true
+        description: "Frontend image tag (leave blank to use latest from dev ACR; dev-* is promoted as prod-*)"
+        required: false
         type: string
 
 permissions:
@@ -148,8 +148,15 @@ jobs:
 
   terraform-prod-plan:
     name: Terraform Prod Plan
-    needs: build
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [build, terraform-deploy]
+    if: >-
+      !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      needs.build.result == 'success' &&
+      (
+        (github.event_name == 'push' && needs.terraform-deploy.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && needs.terraform-deploy.result == 'skipped')
+      )
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -159,29 +166,93 @@ jobs:
       id-token: write
     outputs:
       terraform_version: ${{ steps.tf-version.outputs.version }}
+      prod_acr_name: ${{ steps.acr.outputs.prod_acr_name }}
+      dev_backend_tag: ${{ steps.images.outputs.dev_backend_tag }}
+      prod_backend_tag: ${{ steps.images.outputs.prod_backend_tag }}
+      dev_frontend_tag: ${{ steps.images.outputs.dev_frontend_tag }}
+      prod_frontend_tag: ${{ steps.images.outputs.prod_frontend_tag }}
     env:
       ENVIRONMENT: prod
       ARM_USE_OIDC: "true"
       ARM_CLIENT_ID: ${{ secrets.CLIENT_ID }}
       ARM_TENANT_ID: ${{ secrets.TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ secrets.SUBSCRIPTION_ID }}
-      TF_VAR_backend_image_tag: ${{ inputs.backend_image_tag }}
-      TF_VAR_frontend_image_tag: ${{ inputs.frontend_image_tag }}
+      DEV_ACR_NAME: ${{ vars.ACR_NAME }}
+      INPUT_BACKEND_IMAGE_TAG: ${{ inputs.backend_image_tag }}
+      INPUT_FRONTEND_IMAGE_TAG: ${{ inputs.frontend_image_tag }}
       PROD_PLAN_ONLY: ${{ vars.PROD_PLAN_ONLY }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate image tags
+      - name: Azure login with OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.CLIENT_ID }}
+          tenant-id: ${{ secrets.TENANT_ID }}
+          subscription-id: ${{ secrets.SUBSCRIPTION_ID }}
+
+      - name: Resolve and validate image tags
+        id: images
         run: |
+          raw_backend="$INPUT_BACKEND_IMAGE_TAG"
+          raw_frontend="$INPUT_FRONTEND_IMAGE_TAG"
+
+          if [ -z "$raw_backend" ]; then
+            raw_backend="$(az acr repository show-tags --name "$DEV_ACR_NAME" --repository backend --orderby time_desc --top 1 -o tsv)"
+            if [ -z "$raw_backend" ]; then
+              echo "::error::No backend image tags found in dev ACR ($DEV_ACR_NAME)."
+              exit 1
+            fi
+            echo "Defaulted backend_image_tag to latest dev ACR tag: $raw_backend"
+          fi
+
+          if [ -z "$raw_frontend" ]; then
+            raw_frontend="$(az acr repository show-tags --name "$DEV_ACR_NAME" --repository frontend --orderby time_desc --top 1 -o tsv)"
+            if [ -z "$raw_frontend" ]; then
+              echo "::error::No frontend image tags found in dev ACR ($DEV_ACR_NAME)."
+              exit 1
+            fi
+            echo "Defaulted frontend_image_tag to latest dev ACR tag: $raw_frontend"
+          fi
+
           tag_regex='^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'
-          if ! [[ "$TF_VAR_backend_image_tag" =~ $tag_regex ]]; then
-            echo "::error::Invalid backend_image_tag '$TF_VAR_backend_image_tag'. Provide a tag only (no registry or repository prefix)."
-            exit 1
-          fi
-          if ! [[ "$TF_VAR_frontend_image_tag" =~ $tag_regex ]]; then
-            echo "::error::Invalid frontend_image_tag '$TF_VAR_frontend_image_tag'. Provide a tag only (no registry or repository prefix)."
-            exit 1
-          fi
+          for label in "backend_image_tag:$raw_backend" "frontend_image_tag:$raw_frontend"; do
+            name="${label%%:*}"
+            val="${label#*:}"
+            if ! [[ "$val" =~ $tag_regex ]]; then
+              echo "::error::Invalid $name '$val'. Provide a tag only (no registry or repository prefix)."
+              exit 1
+            fi
+          done
+
+          resolve_tags() {
+            local raw="$1"
+            if [[ "$raw" == dev-* ]]; then
+              echo "$raw prod-${raw#dev-}"
+            elif [[ "$raw" == prod-* ]]; then
+              echo "dev-${raw#prod-} $raw"
+            else
+              echo "$raw $raw"
+            fi
+          }
+
+          read -r dev_backend_tag prod_backend_tag <<< "$(resolve_tags "$raw_backend")"
+          read -r dev_frontend_tag prod_frontend_tag <<< "$(resolve_tags "$raw_frontend")"
+
+          {
+            echo "dev_backend_tag=$dev_backend_tag"
+            echo "prod_backend_tag=$prod_backend_tag"
+            echo "dev_frontend_tag=$dev_frontend_tag"
+            echo "prod_frontend_tag=$prod_frontend_tag"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "TF_VAR_backend_image_tag=$prod_backend_tag"
+            echo "TF_VAR_frontend_image_tag=$prod_frontend_tag"
+          } >> "$GITHUB_ENV"
+
+          echo "Backend tag: dev='$dev_backend_tag' -> prod='$prod_backend_tag'"
+          echo "Frontend tag: dev='$dev_frontend_tag' -> prod='$prod_frontend_tag'"
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
@@ -194,6 +265,39 @@ jobs:
 
       - name: Terraform Init
         run: terraform init -input=false -backend-config="key=backend-prod.tfstate"
+
+      - name: Verify images exist in prod or dev ACR
+        id: acr
+        env:
+          DEV_BACKEND_TAG: ${{ steps.images.outputs.dev_backend_tag }}
+          PROD_BACKEND_TAG: ${{ steps.images.outputs.prod_backend_tag }}
+          DEV_FRONTEND_TAG: ${{ steps.images.outputs.dev_frontend_tag }}
+          PROD_FRONTEND_TAG: ${{ steps.images.outputs.prod_frontend_tag }}
+        run: |
+          prod_acr="$(terraform output -raw container_registry_name)"
+          if [ -z "$prod_acr" ]; then
+            echo "::error::Could not determine prod ACR name from Terraform output container_registry_name."
+            exit 1
+          fi
+          echo "prod_acr_name=$prod_acr" >> "$GITHUB_OUTPUT"
+
+          check_image() {
+            local repo="$1"
+            local src_tag="$2"
+            local dst_tag="$3"
+            if az acr repository show --name "$prod_acr" --image "${repo}:${dst_tag}" >/dev/null 2>&1; then
+              echo "Found ${repo}:${dst_tag} already in prod ACR ($prod_acr)."
+            elif [ -n "$DEV_ACR_NAME" ] && az acr repository show --name "$DEV_ACR_NAME" --image "${repo}:${src_tag}" >/dev/null 2>&1; then
+              echo "Found ${repo}:${src_tag} in dev ACR ($DEV_ACR_NAME) — will be promoted to $prod_acr as ${repo}:${dst_tag} after approval."
+            else
+              echo "::error::Image ${repo}:${dst_tag} not found in prod ACR ($prod_acr) and ${repo}:${src_tag} not found in dev ACR ($DEV_ACR_NAME)."
+              exit 1
+            fi
+          }
+
+          check_image "backend" "$DEV_BACKEND_TAG" "$PROD_BACKEND_TAG"
+          check_image "frontend" "$DEV_FRONTEND_TAG" "$PROD_FRONTEND_TAG"
+          check_image "postgres" "17-alpine" "17-alpine"
 
       - name: Terraform Validate
         run: terraform validate
@@ -208,6 +312,9 @@ jobs:
           terraform show -no-color tfplan > plan.txt
           {
             echo "### Terraform Prod Plan (\`backend-prod.tfstate\`)"
+            echo
+            echo "- Backend image tag: \`$TF_VAR_backend_image_tag\`"
+            echo "- Frontend image tag: \`$TF_VAR_frontend_image_tag\`"
             echo
             if [ "$PROD_PLAN_ONLY" = "true" ]; then
               echo "> **Note:** \`PROD_PLAN_ONLY\` is \`true\` — \`Terraform Prod Apply\` will be skipped."
@@ -251,6 +358,12 @@ jobs:
       ARM_CLIENT_ID: ${{ secrets.CLIENT_ID }}
       ARM_TENANT_ID: ${{ secrets.TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ secrets.SUBSCRIPTION_ID }}
+      DEV_ACR_NAME: ${{ vars.ACR_NAME }}
+      PROD_ACR_NAME: ${{ needs.terraform-prod-plan.outputs.prod_acr_name }}
+      DEV_BACKEND_TAG: ${{ needs.terraform-prod-plan.outputs.dev_backend_tag }}
+      PROD_BACKEND_TAG: ${{ needs.terraform-prod-plan.outputs.prod_backend_tag }}
+      DEV_FRONTEND_TAG: ${{ needs.terraform-prod-plan.outputs.dev_frontend_tag }}
+      PROD_FRONTEND_TAG: ${{ needs.terraform-prod-plan.outputs.prod_frontend_tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -259,6 +372,40 @@ jobs:
         with:
           name: prod-plan
           path: my-infrastructure
+
+      - name: Azure login with OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.CLIENT_ID }}
+          tenant-id: ${{ secrets.TENANT_ID }}
+          subscription-id: ${{ secrets.SUBSCRIPTION_ID }}
+
+      - name: Promote images to prod ACR if missing
+        run: |
+          dev_acr_id=""
+
+          promote_image() {
+            local repo="$1"
+            local src_tag="$2"
+            local dst_tag="$3"
+            if az acr repository show --name "$PROD_ACR_NAME" --image "${repo}:${dst_tag}" >/dev/null 2>&1; then
+              echo "Skipping ${repo}:${dst_tag} — already exists in $PROD_ACR_NAME."
+              return
+            fi
+            if [ -z "$dev_acr_id" ]; then
+              dev_acr_id="$(az acr show --name "$DEV_ACR_NAME" --query id -o tsv)"
+            fi
+            echo "Importing ${DEV_ACR_NAME}.azurecr.io/${repo}:${src_tag} -> ${PROD_ACR_NAME}.azurecr.io/${repo}:${dst_tag}"
+            az acr import \
+              --name "$PROD_ACR_NAME" \
+              --source "${DEV_ACR_NAME}.azurecr.io/${repo}:${src_tag}" \
+              --image "${repo}:${dst_tag}" \
+              --registry "$dev_acr_id"
+          }
+
+          promote_image "backend" "$DEV_BACKEND_TAG" "$PROD_BACKEND_TAG"
+          promote_image "frontend" "$DEV_FRONTEND_TAG" "$PROD_FRONTEND_TAG"
+          promote_image "postgres" "17-alpine" "17-alpine"
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
