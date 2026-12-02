@@ -72,11 +72,13 @@ resource "azurerm_user_assigned_identity" "app" {
 }
 
 resource "azurerm_container_app_environment" "app" {
-  name                  = "cae-sed-${local.environment}-${random_integer.suffix.result}"
-  location              = module.resource_group.location
-  resource_group_name   = module.resource_group.name
-  public_network_access = "Enabled"
-  tags                  = local.common_tags
+  name                       = "cae-sed-${local.environment}-${random_integer.suffix.result}"
+  location                   = module.resource_group.location
+  resource_group_name        = module.resource_group.name
+  public_network_access      = "Enabled"
+  tags                       = local.common_tags
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.monitoring.id
+  logs_destination           = "log-analytics"
 
   workload_profile {
     name                  = "Consumption"
@@ -267,5 +269,17 @@ resource "azurerm_container_app" "frontend" {
         }
       }
     }
+  }
+}
+
+resource "azurerm_log_analytics_workspace" "monitoring" {
+  name                = "sed-law-${local.environment}"
+  location            = module.resource_group.location
+  resource_group_name = module.resource_group.name
+  sku                 = "PerGB2018"
+  retention_in_days   = 30
+
+  tags = {
+    environment = local.environment
   }
 }
