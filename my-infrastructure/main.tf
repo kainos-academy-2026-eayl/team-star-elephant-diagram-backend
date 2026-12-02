@@ -78,7 +78,14 @@ resource "azurerm_container_app_environment" "app" {
   public_network_access      = "Enabled"
   tags                       = local.common_tags
   log_analytics_workspace_id = azurerm_log_analytics_workspace.monitoring.id
-  logs_destination            = "log-analytics"
+  logs_destination           = "log-analytics"
+
+  workload_profile {
+    name                  = "Consumption"
+    maximum_count         = 0
+    minimum_count         = 0
+    workload_profile_type = "Consumption"
+  }
 }
 
 resource "azurerm_container_app" "backend" {
@@ -86,6 +93,7 @@ resource "azurerm_container_app" "backend" {
   container_app_environment_id = azurerm_container_app_environment.app.id
   resource_group_name          = module.resource_group.name
   revision_mode                = "Single"
+  workload_profile_name        = "Consumption"
   tags                         = local.common_tags
 
   identity {
@@ -213,6 +221,7 @@ resource "azurerm_container_app" "frontend" {
   container_app_environment_id = azurerm_container_app_environment.app.id
   resource_group_name          = module.resource_group.name
   revision_mode                = "Single"
+  workload_profile_name        = "Consumption"
   tags                         = local.common_tags
 
   identity {
