@@ -137,10 +137,17 @@ Configure this in the backend repository before running it:
    Restrict the `prod` environment to `main`. Repository secrets are not
    protected by environment approvals, so protect `main` and restrict who can
    change workflows. No `prod-plan` GitHub environment is needed.
-3. Ensure both selected application images and `postgres:17-alpine` already
-   exist in the production ACR. This manual path does not publish images.
-4. Open **Actions > Backend CI/CD > Run workflow**, select `main`, and enter
-   `backend_image_tag` and `frontend_image_tag` as tags only.
+3. Ensure both selected application images and `postgres:17-alpine` exist in
+   either the production ACR or the dev ACR (`ACR_NAME`). During planning, the
+   workflow verifies each tag is available; any `dev-*` tag is automatically
+   mapped to `prod-*` for production. After `prod` approval, the apply job
+   promotes any missing images from dev ACR to prod ACR via `az acr import`
+   before running `terraform apply` (and skips images already in prod ACR, so
+   rollbacks work without dev ACR).
+4. Open **Actions > Backend CI/CD > Run workflow**, select `main`, and
+   optionally enter `backend_image_tag` and `frontend_image_tag` as tags only
+   (e.g. `dev-<sha>` or an existing `prod-<sha>` tag for rollbacks). Leaving
+   either input blank defaults to the latest tag in the dev ACR.
 5. After tests and the build pass, review **Terraform Prod Plan** in the run
    summary. It uses `prod.tfvars` and the separate `backend-prod.tfstate` key.
    The summary preview is limited to 60,000 bytes; the `prod-plan` artifact
