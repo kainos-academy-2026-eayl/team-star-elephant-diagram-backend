@@ -403,7 +403,7 @@ jobs:
             echo "Importing ${DEV_ACR_NAME}.azurecr.io/${repo}:${src_tag} -> ${PROD_ACR_NAME}.azurecr.io/${repo}:${dst_tag}"
             az acr import \
               --name "$PROD_ACR_NAME" \
-              --source "${DEV_ACR_NAME}.azurecr.io/${repo}:${src_tag}" \
+              --source "${repo}:${src_tag}" \
               --image "${repo}:${dst_tag}" \
               --registry "$dev_acr_id"
           }
