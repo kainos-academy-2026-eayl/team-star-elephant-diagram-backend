@@ -82,6 +82,35 @@ at most one pending job in the group; newer pending jobs replace older ones,
 so this is not a FIFO deployment queue. Azure remote state locking remains
 enabled to protect against Terraform runs outside this workflow.
 
+### Local production state selection
+
+`prod.tfvars` selects resource settings, not the Terraform state file.
+Before planning production locally, explicitly select the existing production
+backend and the default workspace:
+
+```sh
+cd my-infrastructure
+terraform init -reconfigure -input=false -backend-config="key=backend-prod.tfstate"
+terraform workspace select default
+terraform state list
+terraform plan -var-file=prod.tfvars
+```
+
+Authenticate to the production Azure subscription and set
+`ARM_SUBSCRIPTION_ID`, `TF_VAR_backend_image_tag`, and
+`TF_VAR_frontend_image_tag` before running these commands. Use the intended
+production image tags. `state list` should show the existing production
+resources before planning. Do not apply a plan that unexpectedly creates or
+replaces them.
+
+Use `-reconfigure`, not `-migrate-state`: this selects the existing state
+without copying another backend's state into production. To return to dev,
+reinitialize with `key=backend-dev.tfstate` and plan with `dev.tfvars`.
+
+Both Container Apps explicitly select the `Consumption` workload profile.
+Defining that profile on the environment does not set the apps'
+`workload_profile_name`; omitting it can produce an explicit-name-to-null diff.
+
 ### Manual production deployment
 
 The same workflow supports a manual production plan and approval-gated apply.
