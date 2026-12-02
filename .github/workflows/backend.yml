@@ -149,7 +149,14 @@ jobs:
   terraform-prod-plan:
     name: Terraform Prod Plan
     needs: [build, terraform-deploy]
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      needs.build.result == 'success' &&
+      (
+        (github.event_name == 'push' && needs.terraform-deploy.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && needs.terraform-deploy.result == 'skipped')
+      )
     runs-on: ubuntu-latest
     defaults:
       run:
