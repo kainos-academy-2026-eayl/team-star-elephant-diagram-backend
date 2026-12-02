@@ -343,7 +343,12 @@ jobs:
   terraform-prod-apply:
     name: Terraform Prod Apply
     needs: terraform-prod-plan
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.PROD_PLAN_ONLY != 'true'
+    if: >-
+      !cancelled() &&
+      needs.terraform-prod-plan.result == 'success' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      vars.PROD_PLAN_ONLY != 'true'
     environment: prod
     runs-on: ubuntu-latest
     defaults:
