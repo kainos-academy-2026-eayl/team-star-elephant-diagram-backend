@@ -7,9 +7,23 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      backend_image_tag:
+        description: "Backend image tag already in prod ACR (tag only, e.g. dev-<sha>)"
+        required: true
+        type: string
+      frontend_image_tag:
+        description: "Frontend image tag already in prod ACR (tag only, e.g. <sha>)"
+        required: true
+        type: string
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'terraform-prod' || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -65,8 +79,11 @@ jobs:
           fi
 
   terraform-deploy:
+    name: Terraform Deploy
+    needs: push-image
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     concurrency:
-      group: ${{ vars.PROD_PLAN_ONLY == 'true' && 'terraform-prod' || 'terraform-dev' }}
+      group: terraform-dev
       cancel-in-progress: false
     defaults:
       run:
@@ -75,16 +92,14 @@ jobs:
       contents: read
       id-token: write
     env:
-      ENVIRONMENT: ${{ vars.PROD_PLAN_ONLY == 'true' && 'prod' || 'dev' }}
+      ENVIRONMENT: dev
       ARM_USE_OIDC: "true"
       ARM_CLIENT_ID: ${{ secrets.CLIENT_ID }}
       ARM_TENANT_ID: ${{ secrets.TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ secrets.SUBSCRIPTION_ID }}
       TF_VAR_backend_image_tag: ${{ vars.BACKEND_IMAGE_TAG }}
       TF_VAR_frontend_image_tag: ${{ vars.FRONTEND_IMAGE_TAG }}
-    name: Terraform Deploy
     runs-on: ubuntu-latest
-    needs: push-image
     steps:
       - uses: actions/checkout@v4
 
@@ -99,13 +114,13 @@ jobs:
         uses: hashicorp/setup-terraform@v3
         with:
           terraform_wrapper: false
-  
+
       - name: Terraform Init
         run: terraform init -input=false -backend-config="key=backend-${ENVIRONMENT}.tfstate"
-  
+
       - name: Terraform Validate
         run: terraform validate
-  
+
       - name: Terraform Plan
         run: |
           echo "Planning $ENVIRONMENT against backend-${ENVIRONMENT}.tfstate"
@@ -127,7 +142,132 @@ jobs:
             echo '```'
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
-  
+
       - name: Terraform Apply
-        if: ${{ vars.PROD_PLAN_ONLY != 'true' }}
+        run: terraform apply -input=false tfplan
+
+  terraform-prod-plan:
+    name: Terraform Prod Plan
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: my-infrastructure
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      terraform_version: ${{ steps.tf-version.outputs.version }}
+    env:
+      ENVIRONMENT: prod
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ secrets.CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.SUBSCRIPTION_ID }}
+      TF_VAR_backend_image_tag: ${{ inputs.backend_image_tag }}
+      TF_VAR_frontend_image_tag: ${{ inputs.frontend_image_tag }}
+      PROD_PLAN_ONLY: ${{ vars.PROD_PLAN_ONLY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate image tags
+        run: |
+          tag_regex='^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'
+          if ! [[ "$TF_VAR_backend_image_tag" =~ $tag_regex ]]; then
+            echo "::error::Invalid backend_image_tag '$TF_VAR_backend_image_tag'. Provide a tag only (no registry or repository prefix)."
+            exit 1
+          fi
+          if ! [[ "$TF_VAR_frontend_image_tag" =~ $tag_regex ]]; then
+            echo "::error::Invalid frontend_image_tag '$TF_VAR_frontend_image_tag'. Provide a tag only (no registry or repository prefix)."
+            exit 1
+          fi
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Record Terraform version
+        id: tf-version
+        run: echo "version=$(terraform version -json | jq -r .terraform_version)" >> "$GITHUB_OUTPUT"
+
+      - name: Terraform Init
+        run: terraform init -input=false -backend-config="key=backend-prod.tfstate"
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        run: |
+          echo "Planning prod against backend-prod.tfstate"
+          terraform plan -input=false -no-color -var-file="prod.tfvars" -out=tfplan
+
+      - name: Publish plan to job summary
+        run: |
+          terraform show -no-color tfplan > plan.txt
+          {
+            echo "### Terraform Prod Plan (\`backend-prod.tfstate\`)"
+            echo
+            if [ "$PROD_PLAN_ONLY" = "true" ]; then
+              echo "> **Note:** \`PROD_PLAN_ONLY\` is \`true\` — \`Terraform Prod Apply\` will be skipped."
+              echo
+            fi
+            echo "**$(grep -E '^(Plan:|No changes)' plan.txt || echo 'See full plan below.')**"
+            echo
+            echo "<details><summary>Show plan</summary>"
+            echo
+            echo '```'
+            head -c 60000 plan.txt
+            echo
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload prod plan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: prod-plan
+          path: |
+            my-infrastructure/tfplan
+            my-infrastructure/plan.txt
+          retention-days: 1
+
+  terraform-prod-apply:
+    name: Terraform Prod Apply
+    needs: terraform-prod-plan
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.PROD_PLAN_ONLY != 'true'
+    environment: prod
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: my-infrastructure
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ENVIRONMENT: prod
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ secrets.CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.SUBSCRIPTION_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download prod plan artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: prod-plan
+          path: my-infrastructure
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ needs.terraform-prod-plan.outputs.terraform_version }}
+          terraform_wrapper: false
+
+      - name: Terraform Init
+        run: terraform init -input=false -backend-config="key=backend-prod.tfstate"
+
+      - name: Terraform Apply
         run: terraform apply -input=false tfplan
