@@ -66,7 +66,7 @@ jobs:
 
   terraform-deploy:
     concurrency:
-      group: terraform-dev
+      group: ${{ vars.PROD_PLAN_ONLY == 'true' && 'terraform-prod' || 'terraform-dev' }}
       cancel-in-progress: false
     defaults:
       run:
@@ -75,7 +75,7 @@ jobs:
       contents: read
       id-token: write
     env:
-      ENVIRONMENT: dev
+      ENVIRONMENT: ${{ vars.PROD_PLAN_ONLY == 'true' && 'prod' || 'dev' }}
       ARM_USE_OIDC: "true"
       ARM_CLIENT_ID: ${{ secrets.CLIENT_ID }}
       ARM_TENANT_ID: ${{ secrets.TENANT_ID }}
@@ -129,4 +129,5 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
   
       - name: Terraform Apply
+        if: ${{ vars.PROD_PLAN_ONLY != 'true' }}
         run: terraform apply -input=false tfplan
