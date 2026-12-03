@@ -269,7 +269,7 @@ resource "azurerm_container_app" "frontend" {
         }
       }
     }
-  }$
+  }
 }
 
 resource "azurerm_log_analytics_workspace" "monitoring" {
@@ -303,3 +303,4 @@ resource "azurerm_application_insights_workbook" "observability" {
     log_analytics_workspace_id   = azurerm_log_analytics_workspace.monitoring.id
   })
 }
+
