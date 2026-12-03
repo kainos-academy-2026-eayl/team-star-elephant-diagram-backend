@@ -102,8 +102,12 @@ variable "frontend_env" {
 
 variable "alert_email_addresses" {
   type        = list(string)
-  default     = []
   description = "Email addresses to notify via the Azure Monitor Action Group."
+
+  validation {
+    condition     = length(var.alert_email_addresses) > 0 && alltrue([for email in var.alert_email_addresses : length(trimspace(email)) > 0])
+    error_message = "alert_email_addresses must contain at least one non-empty email address."
+  }
 }
 
 variable "cpu_alert_threshold_nanocores" {

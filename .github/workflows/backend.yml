@@ -105,6 +105,7 @@ jobs:
       ACR_NAME: ${{ vars.ACR_NAME }}
       PUSHED_BACKEND_IMAGE_TAG: ${{ needs.push-image.outputs.backend_image_tag }}
       OVERRIDE_FRONTEND_IMAGE_TAG: ${{ vars.FRONTEND_IMAGE_TAG }}
+      TF_VAR_alert_email_addresses: ${{ secrets.ALERT_EMAIL_ADDRESSES }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -241,6 +242,7 @@ jobs:
       INPUT_BACKEND_IMAGE_TAG: ${{ inputs.backend_image_tag }}
       INPUT_FRONTEND_IMAGE_TAG: ${{ inputs.frontend_image_tag }}
       PROD_PLAN_ONLY: ${{ vars.PROD_PLAN_ONLY }}
+      TF_VAR_alert_email_addresses: ${{ secrets.ALERT_EMAIL_ADDRESSES }}
     steps:
       - uses: actions/checkout@v4
 

@@ -77,6 +77,7 @@ jobs:
       ACR_NAME: ${{ vars.ACR_NAME }}
       OVERRIDE_BACKEND_IMAGE_TAG: ${{ vars.BACKEND_IMAGE_TAG }}
       OVERRIDE_FRONTEND_IMAGE_TAG: ${{ vars.FRONTEND_IMAGE_TAG }}
+      TF_VAR_alert_email_addresses: ${{ secrets.ALERT_EMAIL_ADDRESSES }}
     steps:
       - name: Check out code
         uses: actions/checkout@v4
