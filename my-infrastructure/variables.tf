@@ -99,3 +99,19 @@ variable "frontend_env" {
   default     = {}
   description = "Non-secret frontend environment variables."
 }
+
+variable "alert_email_addresses" {
+  type        = list(string)
+  description = "Email addresses to notify via the Azure Monitor Action Group."
+
+  validation {
+    condition     = length(var.alert_email_addresses) > 0 && alltrue([for email in var.alert_email_addresses : length(trimspace(email)) > 0])
+    error_message = "alert_email_addresses must contain at least one non-empty email address."
+  }
+}
+
+variable "cpu_alert_threshold_nanocores" {
+  type        = number
+  default     = 200000000
+  description = "Average CPU threshold in nanocores (default 200,000,000 = 80% of 0.25 cores)."
+}

@@ -323,6 +323,7 @@ resource "azurerm_application_insights_workbook" "observability" {
     frontend_app_id              = azurerm_container_app.frontend.id
     log_analytics_workspace_name = azurerm_log_analytics_workspace.monitoring.name
     log_analytics_workspace_id   = azurerm_log_analytics_workspace.monitoring.id
+    app_insights_id              = azurerm_application_insights.monitoring.id
   })
 }
 
