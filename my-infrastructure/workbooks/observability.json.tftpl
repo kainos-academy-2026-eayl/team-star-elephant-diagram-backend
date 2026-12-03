@@ -437,7 +437,10 @@
         "title": "Availability Results",
         "timeContextFromParameter": "TimeRange",
         "queryType": 0,
-        "resourceType": "microsoft.insights/components"
+        "resourceType": "microsoft.insights/components",
+        "crossComponentResources": [
+          "${app_insights_id}"
+        ]
       },
       "name": "query - 8"
     }

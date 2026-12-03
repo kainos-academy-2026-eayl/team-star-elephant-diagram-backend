@@ -99,3 +99,15 @@ variable "frontend_env" {
   default     = {}
   description = "Non-secret frontend environment variables."
 }
+
+variable "alert_email_addresses" {
+  type        = list(string)
+  default     = []
+  description = "Email addresses to notify via the Azure Monitor Action Group."
+}
+
+variable "cpu_alert_threshold_nanocores" {
+  type        = number
+  default     = 200000000
+  description = "Average CPU threshold in nanocores (default 200,000,000 = 80% of 0.25 cores)."
+}
