@@ -269,7 +269,7 @@ resource "azurerm_container_app" "frontend" {
         }
       }
     }
-  }
+  }$
 }
 
 resource "azurerm_log_analytics_workspace" "monitoring" {
@@ -282,4 +282,24 @@ resource "azurerm_log_analytics_workspace" "monitoring" {
   tags = {
     environment = local.environment
   }
+}
+
+resource "random_uuid" "observability_workbook" {}
+
+resource "azurerm_application_insights_workbook" "observability" {
+  name                = random_uuid.observability_workbook.result
+  resource_group_name = module.resource_group.name
+  location            = module.resource_group.location
+  display_name        = "sed-observability-${local.environment}"
+  source_id           = "azure monitor"
+  tags                = local.common_tags
+
+  data_json = templatefile("${path.module}/workbooks/observability.json.tftpl", {
+    subscription_id              = data.azurerm_client_config.current.subscription_id
+    resource_group_name          = module.resource_group.name
+    backend_app_id               = azurerm_container_app.backend.id
+    frontend_app_id              = azurerm_container_app.frontend.id
+    log_analytics_workspace_name = azurerm_log_analytics_workspace.monitoring.name
+    log_analytics_workspace_id   = azurerm_log_analytics_workspace.monitoring.id
+  })
 }
