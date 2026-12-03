@@ -153,6 +153,16 @@ resource "azurerm_container_app" "backend" {
         secret_name = "database-url"
       }
 
+      env {
+        name        = "ADMIN_SEED_PASSWORD"
+        secret_name = "admin-seed-password"
+      }
+
+      env {
+        name        = "CUSTOMER_SEED_PASSWORD"
+        secret_name = "customer-seed-password"
+      }
+
       dynamic "env" {
         for_each = var.backend_env
         content {
@@ -212,6 +222,18 @@ resource "azurerm_container_app" "backend" {
   secret {
     name                = "postgres-password"
     key_vault_secret_id = "${azurerm_key_vault.app.vault_uri}secrets/postgres-password"
+    identity            = azurerm_user_assigned_identity.app.id
+  }
+
+  secret {
+    name                = "admin-seed-password"
+    key_vault_secret_id = "${azurerm_key_vault.app.vault_uri}secrets/admin-seed-password"
+    identity            = azurerm_user_assigned_identity.app.id
+  }
+
+  secret {
+    name                = "customer-seed-password"
+    key_vault_secret_id = "${azurerm_key_vault.app.vault_uri}secrets/customer-seed-password"
     identity            = azurerm_user_assigned_identity.app.id
   }
 }
