@@ -294,6 +294,7 @@ resource "azurerm_container_app" "frontend" {
   }
 }
 
+
 resource "azurerm_log_analytics_workspace" "monitoring" {
   name                = "sed-law-${local.environment}"
   location            = module.resource_group.location
