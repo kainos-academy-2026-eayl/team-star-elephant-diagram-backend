@@ -3,6 +3,7 @@ import type { Options as RateLimitOptions } from 'express-rate-limit';
 import { z } from 'zod';
 import { createAuthRateLimiter } from '../middleware/authRateLimiter';
 import { DuplicateEmailError, type ShippingAddress } from '../repositories/userRepository';
+import { BreachedPasswordError } from '../services/breachedPasswordService';
 import { InvalidUserCredentialsError, type UserService } from '../services/userService';
 import type { AuthSessionService } from '../services/authSessionService';
 import type { TokenService } from '../services/tokenService';
@@ -29,7 +30,7 @@ export function userController(
             await userService.register(registerValidation.data);
             res.status(201).json({ status: 'created' });
         } catch (error) {
-            if (error instanceof DuplicateEmailError) {
+            if (error instanceof DuplicateEmailError || error instanceof BreachedPasswordError) {
                 res.status(400).json({ error: error.message });
                 return;
             }

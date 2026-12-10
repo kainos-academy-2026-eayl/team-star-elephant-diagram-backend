@@ -3,6 +3,11 @@ import type { CreatedUser, User, ShippingAddress } from '../models/user';
 import type { UserRepository } from '../repositories/userRepository';
 import type { RegisterInput } from '../validators/registerSchema';
 import type { LoginRequest } from '../validators/loginSchema';
+import {
+	BreachedPasswordError,
+	createBreachedPasswordChecker,
+	type BreachedPasswordChecker,
+} from './breachedPasswordService';
 import * as jose from 'jose';
 
 export class InvalidUserCredentialsError extends Error {
@@ -34,11 +39,17 @@ function getJwtSecret(): Uint8Array {
 export class UserService {
 	private readonly jwtSecret: Uint8Array;
 
-	constructor(private readonly users: UserRepository) {
+	constructor(
+		private readonly users: UserRepository,
+		private readonly isPasswordBreached: BreachedPasswordChecker = createBreachedPasswordChecker(),
+	) {
 		this.jwtSecret = getJwtSecret();
 	}
 
 	async register({ forename, surname, email, password }: RegisterInput): Promise<CreatedUser> {
+		if (await this.isPasswordBreached(password)) {
+			throw new BreachedPasswordError();
+		}
 		const passwordHash = await argon2.hash(password, ARGON2_OPTIONS);
 		const now = new Date();
 		return this.users.create({ forename, surname, email, passwordHash, createdAt: now, modifiedAt: now, addressLine1: '', addressLine2: '', city: '', postcode: '' });

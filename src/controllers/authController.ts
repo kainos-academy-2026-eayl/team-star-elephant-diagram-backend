@@ -1,4 +1,6 @@
 import { Router, type Response } from 'express';
+import type { Options as RateLimitOptions } from 'express-rate-limit';
+import { createAuthRateLimiter } from '../middleware/authRateLimiter';
 import type { AdminUserService } from '../services/AdminUserService';
 import {
 	InvalidSessionError,
@@ -35,6 +37,7 @@ export function authController(
 	sessions: AuthSessionService,
 	admins: AdminUserService,
 	users: UserService,
+	rateLimitOptions: Partial<RateLimitOptions> = {},
 ) {
 	const router = Router();
 	router.use(
@@ -53,7 +56,7 @@ export function authController(
 			next();
 		},
 	);
-	router.post('/auth/refresh', async (req, res) => {
+	router.post('/auth/refresh', createAuthRateLimiter(rateLimitOptions), async (req, res) => {
 		try {
 			const token: unknown = req.cookies?.[REFRESH_COOKIE];
 			if (typeof token !== 'string' || !token) throw new InvalidSessionError();
