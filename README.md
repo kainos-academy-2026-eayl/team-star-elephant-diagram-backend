@@ -50,6 +50,37 @@ The health check's `time` is the current UTC time in ISO 8601 format.
 
 ## Docker
 
+### CI vulnerability scanning
+
+[CI](.github/workflows/ci.yml) runs Trivy filesystem and runtime-image scans on
+pull requests and pushes to `main` (and `master` for this repository). It scans
+the project root and `team-star-elephant-backend:<github.sha>`, failing the build
+job for fixable HIGH or CRITICAL vulnerabilities (`--severity HIGH,CRITICAL
+--ignore-unfixed --exit-code 1`). Both scans run after a successful container
+build, even if the filesystem scan finds vulnerabilities.
+
+SARIF reports upload to **Security > Code scanning** under separate `trivy-fs`
+and `trivy-image` categories, including when a scan fails. Only the build job
+receives `security-events: write`; other job permissions remain unchanged.
+Direct action references in CI are pinned to commit SHAs. The Trivy action is
+v0.36.0 with scanner v0.77.0 explicitly selected. This is an approved deviation
+from the ticket's v0.28.0: that action references the unavailable
+`aquasecurity/setup-trivy@v0.2.1`, and its default scanner release assets are
+also unavailable.
+GitHub controls token permissions for fork and Dependabot pull requests; SARIF
+uploads remain subject to GitHub's code-scanning permissions.
+
+This is a CI check, not a deployment gate: the separate
+[publishing workflow](.github/workflows/backend.yml) is unchanged and does not
+wait for these scans. Requiring CI before merging and gating publishing are
+separate follow-up work.
+
+To collect acceptance evidence, open a disposable, unmerged pull request with a
+known vulnerable locked npm dependency or runtime-image package. Verify both
+scan steps execute, the affected scan exits 1, the build job fails, and its
+finding appears in Code scanning. Record the Actions run URL in the ticket,
+then close the test PR without merging. This live verification is still pending.
+
 Docker Compose tags the backend image as `team-star-elephant-backend:${GIT_SHA:-local}`.
 CI supplies `GIT_SHA` from GitHub Actions' commit SHA; local builds default to
 `local`. To tag a local build with the current commit, run
