@@ -47,6 +47,76 @@ jobs:
             gitleaks git --redact --verbose --log-opts="-1" .
           fi
 
+  checkov:
+    name: IaC scan (Checkov)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Run Checkov
+        id: checkov
+        uses: bridgecrewio/checkov-action@fbad74212186c2f7e34d7c9ca11520926da12d14 # v12
+        with:
+          directory: .
+          framework: terraform dockerfile
+          compact: true
+          quiet: true
+          soft_fail: true
+          output_format: cli,sarif
+          output_file_path: console,checkov.sarif
+      - name: Publish Checkov summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo '### Checkov IaC scan'
+            echo
+            echo '- Frameworks: `terraform`, `dockerfile`'
+            echo '- Mode: advisory (findings do not fail CI)'
+            echo '- Full SARIF report: **Artifacts > checkov-report**'
+            echo
+            if [ ! -f checkov.sarif ]; then
+              echo '**Report unavailable: the scan failed or did not complete.**'
+              echo
+            else
+              jq -r '
+                [.runs[].results[]] as $findings |
+                "**\($findings | length) findings**", "",
+                "<details><summary>Show findings</summary>", "", "<pre>",
+                (if ($findings | length) == 0 then
+                  "No IaC misconfigurations found."
+                else
+                  $findings[:50][] |
+                  "\(.ruleId // "UNKNOWN") [\(.locations[0].physicalLocation.artifactLocation.uri // "unknown"):\(.locations[0].physicalLocation.region.startLine // 0)] \(.message.text // "")" | @html
+                end),
+                "</pre>", "</details>", "",
+                (if ($findings | length) > 50 then
+                  "Showing the first 50 findings. Download the SARIF report for all findings."
+                else empty end), ""
+              ' checkov.sarif
+            fi
+            printf '_Commit %s, run [%s](%s/%s/actions/runs/%s)_\n' \
+              "${GITHUB_SHA:0:7}" "$GITHUB_RUN_ID" "$GITHUB_SERVER_URL" \
+              "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Save SARIF report
+        if: ${{ !cancelled() && hashFiles('checkov.sarif') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: checkov-report
+          path: checkov.sarif
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Checkov findings
+        if: ${{ !cancelled() && hashFiles('checkov.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          sarif_file: checkov.sarif
+          category: checkov
+
   verify:
     name: Lint and test
     runs-on: ubuntu-latest
