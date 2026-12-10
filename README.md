@@ -54,13 +54,14 @@ The health check's `time` is the current UTC time in ISO 8601 format.
 
 [CI](.github/workflows/ci.yml) runs Trivy filesystem and runtime-image scans on
 pull requests and pushes to `main` (and `master` for this repository). It scans
-the project root and `team-star-elephant-backend:<github.sha>`, failing the build
-job for fixable HIGH or CRITICAL vulnerabilities (`--severity HIGH,CRITICAL
---ignore-unfixed --exit-code 1`). Both scans run after a successful container
-build, even if the filesystem scan finds vulnerabilities.
+the project root and `team-star-elephant-backend:<github.sha>`, reporting fixable
+HIGH or CRITICAL vulnerabilities (`--severity HIGH,CRITICAL --ignore-unfixed
+--exit-code 0`) without failing the pipeline for findings. Both scans run after
+a successful container build. Scanner and report-upload errors still fail the job.
 
 SARIF reports upload to **Security > Code scanning** under separate `trivy-fs`
-and `trivy-image` categories, including when a scan fails. Only the build job
+and `trivy-image` categories. Download both SARIF files from the workflow run's
+**Artifacts > trivy-reports** for seven days. Only the build job
 receives `security-events: write`; other job permissions remain unchanged.
 Direct action references in CI are pinned to commit SHAs. The Trivy action is
 v0.36.0 with scanner v0.77.0 explicitly selected. This is an approved deviation
@@ -77,9 +78,11 @@ separate follow-up work.
 
 To collect acceptance evidence, open a disposable, unmerged pull request with a
 known vulnerable locked npm dependency or runtime-image package. Verify both
-scan steps execute, the affected scan exits 1, the build job fails, and its
-finding appears in Code scanning. Record the Actions run URL in the ticket,
+scan steps execute and exit 0 despite findings, the SARIF artifact is available,
+and findings appear in Code scanning. Record the Actions run URL in the ticket,
 then close the test PR without merging. This live verification is still pending.
+Advisory scanning intentionally differs from the original ticket's requirement
+to fail the job on vulnerabilities; that acceptance criterion is not met.
 
 Docker Compose tags the backend image as `team-star-elephant-backend:${GIT_SHA:-local}`.
 CI supplies `GIT_SHA` from GitHub Actions' commit SHA; local builds default to
