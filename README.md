@@ -50,6 +50,48 @@ The health check's `time` is the current UTC time in ISO 8601 format.
 
 ## Docker
 
+### CI vulnerability scanning
+
+[CI](.github/workflows/ci.yml) runs Trivy filesystem and runtime-image scans on
+pull requests and pushes to `main` (and `master` for this repository). It scans
+the project root and `team-star-elephant-backend:<github.sha>`, reporting fixable
+HIGH or CRITICAL vulnerabilities (`--severity HIGH,CRITICAL --ignore-unfixed
+--exit-code 0`) without failing the pipeline for findings. Both scans run after
+a successful container build in a separate `trivy` job with `needs: build`.
+The build job exports its exact image as the `container-image` artifact (retained
+for one day); Trivy downloads and loads it rather than rebuilding the image.
+Scanner and report-upload errors still fail the Trivy job. The Terraform plan
+job continues to depend on `build`, not `trivy`.
+
+SARIF reports upload to **Security > Code scanning** under separate `trivy-fs`
+and `trivy-image` categories. The workflow run summary shows the scanned image,
+finding counts and expandable findings, styled like the Terraform plan summary.
+Each scan preview shows up to 50 findings, with full details in the SARIF files.
+Missing reports are explicitly marked unavailable, not reported as clean.
+Download both SARIF files from the workflow run's
+**Artifacts > trivy-reports** for seven days. Only the Trivy job
+receives `security-events: write`; other job permissions remain unchanged.
+Direct action references in CI are pinned to commit SHAs. The Trivy action is
+v0.36.0 with scanner v0.77.0 explicitly selected. This is an approved deviation
+from the ticket's v0.28.0: that action references the unavailable
+`aquasecurity/setup-trivy@v0.2.1`, and its default scanner release assets are
+also unavailable.
+GitHub controls token permissions for fork and Dependabot pull requests; SARIF
+uploads remain subject to GitHub's code-scanning permissions.
+
+This is a CI check, not a deployment gate: the separate
+[publishing workflow](.github/workflows/backend.yml) is unchanged and does not
+wait for these scans. Requiring CI before merging and gating publishing are
+separate follow-up work.
+
+To collect acceptance evidence, open a disposable, unmerged pull request with a
+known vulnerable locked npm dependency or runtime-image package. Verify both
+scan steps execute and exit 0 despite findings, the SARIF artifact is available,
+and findings appear in Code scanning. Record the Actions run URL in the ticket,
+then close the test PR without merging. This live verification is still pending.
+Advisory scanning intentionally differs from the original ticket's requirement
+to fail the job on vulnerabilities; that acceptance criterion is not met.
+
 Docker Compose tags the backend image as `team-star-elephant-backend:${GIT_SHA:-local}`.
 CI supplies `GIT_SHA` from GitHub Actions' commit SHA; local builds default to
 `local`. To tag a local build with the current commit, run
