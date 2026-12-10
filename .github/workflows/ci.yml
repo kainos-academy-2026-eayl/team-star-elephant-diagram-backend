@@ -66,12 +66,10 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
-    # increase timout bc its gonna take longer now that were scanning the image
     timeout-minutes: 20
     needs: verify
     permissions:
       contents: read
-      security-events: write
     steps:
       - name: Check out code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -87,7 +85,6 @@ jobs:
       - name: Test
         run: npm test
       - name: Container Build
-        id: container-build
         env:
           GIT_SHA: ${{ github.sha }}
         run: |
@@ -95,6 +92,34 @@ jobs:
             --target runtime \
             --tag "team-star-elephant-backend:${GIT_SHA}" \
             .
+          docker save --output "$RUNNER_TEMP/container-image.tar" \
+            "team-star-elephant-backend:${GIT_SHA}"
+      - name: Save container image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: container-image
+          path: ${{ runner.temp }}/container-image.tar
+          if-no-files-found: error
+          retention-days: 1
+  trivy:
+    name: Trivy vulnerability scan
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Download container image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: container-image
+          path: ${{ runner.temp }}
+      - name: Load container image
+        id: load-image
+        run: docker load --input "$RUNNER_TEMP/container-image.tar"
       - name: Scan project dependencies
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -109,7 +134,7 @@ jobs:
           limit-severities-for-sarif: true
           output: trivy-fs.sarif
       - name: Scan container image
-        if: ${{ !cancelled() && steps.container-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.load-image.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.77.0
@@ -123,7 +148,7 @@ jobs:
           limit-severities-for-sarif: true
           output: trivy-image.sarif
       - name: Publish Trivy summary
-        if: ${{ !cancelled() && steps.container-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.load-image.outcome == 'success' }}
         env:
           TRIVY_IMAGE: team-star-elephant-backend:${{ github.sha }}
         run: |

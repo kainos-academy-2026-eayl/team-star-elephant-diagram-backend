@@ -57,7 +57,11 @@ pull requests and pushes to `main` (and `master` for this repository). It scans
 the project root and `team-star-elephant-backend:<github.sha>`, reporting fixable
 HIGH or CRITICAL vulnerabilities (`--severity HIGH,CRITICAL --ignore-unfixed
 --exit-code 0`) without failing the pipeline for findings. Both scans run after
-a successful container build. Scanner and report-upload errors still fail the job.
+a successful container build in a separate `trivy` job with `needs: build`.
+The build job exports its exact image as the `container-image` artifact (retained
+for one day); Trivy downloads and loads it rather than rebuilding the image.
+Scanner and report-upload errors still fail the Trivy job. The Terraform plan
+job continues to depend on `build`, not `trivy`.
 
 SARIF reports upload to **Security > Code scanning** under separate `trivy-fs`
 and `trivy-image` categories. The workflow run summary shows the scanned image,
@@ -65,7 +69,7 @@ finding counts and expandable findings, styled like the Terraform plan summary.
 Each scan preview shows up to 50 findings, with full details in the SARIF files.
 Missing reports are explicitly marked unavailable, not reported as clean.
 Download both SARIF files from the workflow run's
-**Artifacts > trivy-reports** for seven days. Only the build job
+**Artifacts > trivy-reports** for seven days. Only the Trivy job
 receives `security-events: write`; other job permissions remain unchanged.
 Direct action references in CI are pinned to commit SHAs. The Trivy action is
 v0.36.0 with scanner v0.77.0 explicitly selected. This is an approved deviation
