@@ -125,6 +125,22 @@ at most one pending job in the group; newer pending jobs replace older ones,
 so this is not a FIFO deployment queue. Azure remote state locking remains
 enabled to protect against Terraform runs outside this workflow.
 
+### Dev security scan
+
+Set the GitHub Actions repository variable `DEV_APP_URL` to the HTTPS origin
+of the **dev frontend**, for example `https://your-dev-frontend.example.com`.
+Confirm it is not the production URL; update it if the dev app is recreated.
+After a successful dev deployment on a push to `main`, the workflow runs an
+OWASP ZAP baseline scan and publishes the `zap-baseline-dev-report` artifact
+on the Actions run. Review the report and record its run link in the threat
+table. Findings do not fail the job; check the scan logs and report for errors.
+
+The backend has internal-only ingress, so this scan covers only pages and
+routes reachable through the public frontend. It is unauthenticated and is
+not a substitute for testing authenticated endpoints or active XSS attacks.
+Manual workflow dispatch currently runs the production workflow, not this
+post-dev-deployment scan.
+
 ### Local production state selection
 
 `prod.tfvars` selects resource settings, not the Terraform state file.

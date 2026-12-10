@@ -207,6 +207,51 @@ jobs:
       - name: Terraform Apply
         run: terraform apply -input=false tfplan
 
+  zap-dast:
+    name: OWASP ZAP baseline scan (dev)
+    needs: terraform-deploy
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: {}
+    env:
+      TARGET_URL: ${{ vars.DEV_APP_URL }}
+    steps:
+      - name: Validate and wait for dev URL
+        run: |
+          node <<'NODE'
+          const value = process.env.TARGET_URL;
+          let url;
+          try {
+            url = new URL(value);
+          } catch {
+            console.error('::error::Set DEV_APP_URL to the HTTPS origin of the dev frontend.');
+            process.exit(1);
+          }
+          if (url.protocol !== 'https:' || ![url.origin, `${url.origin}/`].includes(value)) {
+            console.error('::error::DEV_APP_URL must be an HTTPS origin without credentials, path, query, or fragment.');
+            process.exit(1);
+          }
+          NODE
+
+          for attempt in $(seq 1 12); do
+            if curl --fail --silent --show-error --max-time 10 "$TARGET_URL" > /dev/null; then
+              exit 0
+            fi
+            echo "Waiting for dev frontend (attempt $attempt/12)..."
+            sleep 5
+          done
+          echo "::error::DEV_APP_URL did not become reachable."
+          exit 1
+
+      - name: Run ZAP baseline scan
+        uses: zaproxy/action-baseline@7c4deb10e6261301961c86d65d54a516394f9aed # v0.14.0
+        with:
+          target: ${{ env.TARGET_URL }}
+          allow_issue_writing: false
+          fail_action: false
+          artifact_name: zap-baseline-dev-report
+
   terraform-prod-plan:
     name: Terraform Prod Plan
     needs: [build, terraform-deploy]
