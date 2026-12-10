@@ -119,8 +119,10 @@ For local Terraform commands, provide the same values through
 other variable input mechanisms). Both values are required.
 
 The Terraform deployment job uses the `terraform-dev` concurrency group
-to prevent overlapping dev deployments within this repository. An active
-deployment is not cancelled when another run arrives. GitHub Actions keeps
+to prevent overlapping dev deployments within this repository. The lock is
+held through the post-deployment ZAP scan, so another deployment in this
+concurrency group cannot change dev during the scan. An active deployment
+is not cancelled when another run arrives. GitHub Actions keeps
 at most one pending job in the group; newer pending jobs replace older ones,
 so this is not a FIFO deployment queue. Azure remote state locking remains
 enabled to protect against Terraform runs outside this workflow.
@@ -132,8 +134,12 @@ of the **dev frontend**, for example `https://your-dev-frontend.example.com`.
 Confirm it is not the production URL; update it if the dev app is recreated.
 After a successful dev deployment on a push to `main`, the workflow runs an
 OWASP ZAP baseline scan and publishes the `zap-baseline-dev-report` artifact
-on the Actions run. Review the report and record its run link in the threat
-table. Findings do not fail the job; check the scan logs and report for errors.
+on the Actions run. High and medium findings appear in the job summary; the
+artifact contains the full report, including lower-risk findings. Review the
+report and record its run link in the threat table. Findings do not fail the
+job; check the scan logs and report for errors.
+If the scan step fails, the deployment job fails and the production plan does
+not run for that push, even if Terraform already applied successfully.
 
 The backend has internal-only ingress, so this scan covers only pages and
 routes reachable through the public frontend. It is unauthenticated and is

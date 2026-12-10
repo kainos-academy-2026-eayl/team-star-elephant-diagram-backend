@@ -207,17 +207,10 @@ jobs:
       - name: Terraform Apply
         run: terraform apply -input=false tfplan
 
-  zap-dast:
-    name: OWASP ZAP baseline scan (dev)
-    needs: terraform-deploy
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions: {}
-    env:
-      TARGET_URL: ${{ vars.DEV_APP_URL }}
-    steps:
       - name: Validate and wait for dev URL
+        timeout-minutes: 5
+        env:
+          TARGET_URL: ${{ vars.DEV_APP_URL }}
         run: |
           node <<'NODE'
           const value = process.env.TARGET_URL;
@@ -246,11 +239,30 @@ jobs:
 
       - name: Run ZAP baseline scan
         uses: zaproxy/action-baseline@7c4deb10e6261301961c86d65d54a516394f9aed # v0.14.0
+        timeout-minutes: 20
         with:
-          target: ${{ env.TARGET_URL }}
+          target: ${{ vars.DEV_APP_URL }}
           allow_issue_writing: false
           fail_action: false
           artifact_name: zap-baseline-dev-report
+
+      - name: Summarise important ZAP findings
+        working-directory: ${{ github.workspace }}
+        run: |
+          node <<'NODE' >> "$GITHUB_STEP_SUMMARY"
+          const fs = require('fs');
+          const report = JSON.parse(fs.readFileSync('report_json.json', 'utf8'));
+          const alerts = report.site.flatMap(site => site.alerts)
+            .filter(alert => Number(alert.riskcode) >= 2)
+            .sort((a, b) => Number(b.riskcode) - Number(a.riskcode));
+
+          console.log('## ZAP: High and medium findings');
+          if (alerts.length === 0) console.log('None found.');
+          for (const alert of alerts) {
+            console.log(`- **${alert.riskdesc}**: ${alert.name}`);
+          }
+          console.log('\nDownload the zap-baseline-dev-report artifact for the full report.');
+          NODE
 
   terraform-prod-plan:
     name: Terraform Prod Plan
