@@ -60,7 +60,11 @@ HIGH or CRITICAL vulnerabilities (`--severity HIGH,CRITICAL --ignore-unfixed
 a successful container build. Scanner and report-upload errors still fail the job.
 
 SARIF reports upload to **Security > Code scanning** under separate `trivy-fs`
-and `trivy-image` categories. Download both SARIF files from the workflow run's
+and `trivy-image` categories. The workflow run summary shows the scanned image,
+finding counts and expandable findings, styled like the Terraform plan summary.
+Each scan preview shows up to 50 findings, with full details in the SARIF files.
+Missing reports are explicitly marked unavailable, not reported as clean.
+Download both SARIF files from the workflow run's
 **Artifacts > trivy-reports** for seven days. Only the build job
 receives `security-events: write`; other job permissions remain unchanged.
 Direct action references in CI are pinned to commit SHAs. The Trivy action is

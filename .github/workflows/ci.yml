@@ -122,6 +122,45 @@ jobs:
           format: sarif
           limit-severities-for-sarif: true
           output: trivy-image.sarif
+      - name: Publish Trivy summary
+        if: ${{ !cancelled() && steps.container-build.outcome == 'success' }}
+        env:
+          TRIVY_IMAGE: team-star-elephant-backend:${{ github.sha }}
+        run: |
+          {
+            echo '### Trivy vulnerability scan'
+            echo
+            printf -- '- Image: `%s`\n' "$TRIVY_IMAGE"
+            echo '- Mode: advisory (findings do not fail CI)'
+            echo '- Policy: fixable HIGH and CRITICAL vulnerabilities'
+            echo '- Full SARIF reports: **Artifacts > trivy-reports**'
+            echo
+            for report in trivy-fs.sarif trivy-image.sarif; do
+              printf '#### %s\n\n' "$report"
+              if [ ! -f "$report" ]; then
+                echo '**Report unavailable: the scan failed or did not complete.**'
+                echo
+                continue
+              fi
+              jq -r '
+                [.runs[].results[]] as $findings |
+                "**\($findings | length) findings**", "",
+                "<details><summary>Show findings</summary>", "", "<pre>",
+                (if ($findings | length) == 0 then
+                  "No fixable HIGH or CRITICAL vulnerabilities found."
+                else
+                  $findings[:50][] | .message.text | @html
+                end),
+                "</pre>", "</details>", "",
+                (if ($findings | length) > 50 then
+                  "Showing the first 50 findings. Download the SARIF report for all findings."
+                else empty end), ""
+              ' "$report"
+            done
+            printf '_Commit %s, run [%s](%s/%s/actions/runs/%s)_\n' \
+              "${GITHUB_SHA:0:7}" "$GITHUB_RUN_ID" "$GITHUB_SERVER_URL" \
+              "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Save SARIF reports
         if: ${{ !cancelled() && hashFiles('trivy-*.sarif') != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
