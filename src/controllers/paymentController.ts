@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
 import type { OrderService } from '../services/orderService';
 import type { TokenService } from '../services/tokenService';
 import { OrderError, ReservationNotFoundError } from '../services/orderService';
@@ -35,7 +36,18 @@ export function createPaymentRouter(
 
 		const validation = completePaymentSchema.safeParse(req.body);
 		if (!validation.success) {
-			res.status(400).json({ error: 'reservationId is required and must be a positive 32-bit integer' });
+			const unexpectedFields = validation.error.issues.flatMap((issue) =>
+				issue.code === 'unrecognized_keys'
+					? issue.keys.map((key) => [key, ['Unexpected field']])
+					: [],
+			);
+			res.status(400).json({
+				error: 'Invalid payment request',
+				details: {
+					...z.flattenError(validation.error).fieldErrors,
+					...Object.fromEntries(unexpectedFields),
+				},
+			});
 			return;
 		}
 		const { reservationId } = validation.data;

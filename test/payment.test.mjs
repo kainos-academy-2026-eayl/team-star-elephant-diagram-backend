@@ -59,20 +59,50 @@ test('payment forwards validated numeric IDs with the authenticated customer ID'
 test('payment rejects malformed input and injection attempts before calling the order service', async () => {
   for (const body of [
     {},
-    [],
     { reservationId: '12' },
     { reservationId: 0 },
     { reservationId: 1.5 },
     { reservationId: 2_147_483_648 },
     { reservationId: '1; DROP TABLE Product;--' },
-    { reservationId: 12, cost: 0 },
   ]) {
     const response = await pay(body)
     assert.equal(response.status, 400, JSON.stringify(body))
-    assert.deepEqual(await response.json(), {
-      error: 'reservationId is required and must be a positive 32-bit integer',
-    })
+    const payload = await response.json()
+    assert.equal(payload.error, 'Invalid payment request')
+    assert.deepEqual(Object.keys(payload.details), ['reservationId'])
+    assert.ok(payload.details.reservationId.length > 0)
   }
+  assert.deepEqual(orderCalls, [])
+})
+
+test('payment reports each unexpected field without blaming a valid reservation ID', async () => {
+  const response = await pay({ reservationId: 12, cost: 0, shippingFee: 0 })
+  assert.equal(response.status, 400)
+  assert.deepEqual(await response.json(), {
+    error: 'Invalid payment request',
+    details: {
+      cost: ['Unexpected field'],
+      shippingFee: ['Unexpected field'],
+    },
+  })
+  assert.deepEqual(orderCalls, [])
+})
+
+test('payment reports invalid reservation IDs and unexpected fields together', async () => {
+  const response = await pay({ reservationId: '12', cost: 0 })
+  assert.equal(response.status, 400)
+  const payload = await response.json()
+  assert.equal(payload.error, 'Invalid payment request')
+  assert.deepEqual(Object.keys(payload.details).sort(), ['cost', 'reservationId'])
+  assert.ok(payload.details.reservationId.length > 0)
+  assert.deepEqual(payload.details.cost, ['Unexpected field'])
+  assert.deepEqual(orderCalls, [])
+})
+
+test('payment rejects a non-object body with a request-level error', async () => {
+  const response = await pay([])
+  assert.equal(response.status, 400)
+  assert.deepEqual(await response.json(), { error: 'Invalid payment request', details: {} })
   assert.deepEqual(orderCalls, [])
 })
 
