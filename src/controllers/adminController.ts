@@ -46,9 +46,10 @@ const basketListQuerySchema = z
 		q: z.string().trim().max(100).optional(),
 		page: z.coerce.number().int().positive().max(100_000).optional(),
 	})
+	.strict()
 	.transform(({ search, q, page }) => ({ search: search || q || undefined, page }));
 
-const basketCreateSchema = z.object({ email: z.string().trim().toLowerCase().pipe(z.email()).pipe(z.string().max(255)) });
+const basketCreateSchema = z.object({ email: z.string().trim().toLowerCase().pipe(z.email()).pipe(z.string().max(255)) }).strict();
 const basketItemCreateSchema = addToBasketSchema.extend({
 	quantity: addToBasketSchema.shape.quantity.unwrap(),
 });
@@ -303,9 +304,11 @@ export function adminController(
 		async (req: Request, res: Response) => {
 			const query = basketListQuerySchema.safeParse(req.query);
 			if (!query.success) {
+				const { fieldErrors, formErrors } = z.flattenError(query.error);
 				res.status(400).json({
 					error: 'Invalid basket search',
-					details: z.flattenError(query.error).fieldErrors,
+					details: fieldErrors,
+					...(formErrors.length > 0 ? { formErrors } : {}),
 				});
 				return;
 			}
@@ -351,7 +354,12 @@ export function adminController(
 	};
 
 	const invalid = (res: Response, message: string, error: z.ZodError): void => {
-		res.status(400).json({ error: message, details: z.flattenError(error).fieldErrors });
+		const { fieldErrors, formErrors } = z.flattenError(error);
+		res.status(400).json({
+			error: message,
+			details: fieldErrors,
+			...(formErrors.length > 0 ? { formErrors } : {}),
+		});
 	};
 
 	router.post(
@@ -401,7 +409,7 @@ export function adminController(
 		...authorize('baskets', 'update'),
 		async (req: Request, res: Response) => {
 			const basketId = userIdSchema.safeParse(req.params.id);
-			const params = basketItemParamsSchema.safeParse(req.params);
+			const params = basketItemParamsSchema.safeParse({ productId: req.params.productId });
 			if (!basketId.success || !params.success) {
 				res.status(404).json({ error: 'Basket item not found' });
 				return;
@@ -426,7 +434,7 @@ export function adminController(
 		...authorize('baskets', 'update'),
 		async (req: Request, res: Response) => {
 			const basketId = userIdSchema.safeParse(req.params.id);
-			const params = basketItemParamsSchema.safeParse(req.params);
+			const params = basketItemParamsSchema.safeParse({ productId: req.params.productId });
 			if (!basketId.success || !params.success) {
 				res.status(404).json({ error: 'Basket item not found' });
 				return;
