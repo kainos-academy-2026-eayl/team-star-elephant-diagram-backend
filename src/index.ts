@@ -16,6 +16,9 @@ const app = createApp();
 
 // Register new controllers / middleware here!
 
+const api_key = 'd9K3mP8xQ2vL7nR4wZ6tB1yC5fH0jM9s'; // Fake dummy secret to test Gitleaks
+void api_key;
+
 // app.use('/', ...)
 
 // Keep everything below this comment at the bottom of the file
