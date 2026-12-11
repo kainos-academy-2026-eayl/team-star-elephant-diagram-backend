@@ -61,6 +61,17 @@ Product IDs for `GET /products/:id` and
 `GET /products/:productId/available-quantity` must resolve to positive integers
 no larger than 2,147,483,647. Invalid IDs return HTTP 400 before database access.
 
+## Basket request validation
+
+Customer basket additions accept only `productId` and optional `quantity`
+(default 1); quantity updates accept only `quantity`. Product IDs must be positive
+32-bit integers and quantities must be whole numbers from 1 to 99. Numbers and
+numeric strings remain supported; booleans, arrays and null are rejected.
+Admin basket item mutations share these rules, but additions require `quantity`.
+Admin basket creation accepts only `email`; basket searches accept only `search`,
+`q` and `page`. Unexpected fields return HTTP 400 with `formErrors`; invalid
+known fields are reported in `details`, before basket service operations.
+
 ## Docker
 
 ### CI vulnerability scanning

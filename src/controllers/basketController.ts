@@ -48,7 +48,12 @@ export function createBasketRouter(basketService: BasketService, tokens: TokenSe
 
         const parsed = addToBasketSchema.safeParse(req.body ?? {});
         if (!parsed.success) {
-            res.status(400).json({ error: 'Invalid basket item', details: z.flattenError(parsed.error).fieldErrors });
+            const { fieldErrors, formErrors } = z.flattenError(parsed.error);
+            res.status(400).json({
+                error: 'Invalid basket item',
+                details: fieldErrors,
+                ...(formErrors.length > 0 ? { formErrors } : {}),
+            });
             return;
         }
 
@@ -76,12 +81,17 @@ export function createBasketRouter(basketService: BasketService, tokens: TokenSe
         const params = basketItemParamsSchema.safeParse(req.params);
         const body = updateBasketItemSchema.safeParse(req.body ?? {});
         if (!params.success || !body.success) {
+            const formErrors = [
+                ...(params.success ? [] : z.flattenError(params.error).formErrors),
+                ...(body.success ? [] : z.flattenError(body.error).formErrors),
+            ];
             res.status(400).json({
                 error: 'Invalid basket item',
                 details: {
                     ...(params.success ? {} : z.flattenError(params.error).fieldErrors),
                     ...(body.success ? {} : z.flattenError(body.error).fieldErrors),
                 },
+                ...(formErrors.length > 0 ? { formErrors } : {}),
             });
             return;
         }
