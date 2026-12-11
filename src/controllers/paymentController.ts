@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import type { OrderService } from '../services/orderService';
 import type { TokenService } from '../services/tokenService';
 import { OrderError, ReservationNotFoundError } from '../services/orderService';
+import { completePaymentSchema } from '../validators/paymentSchema';
 
 export function createPaymentRouter(
 	orderService: OrderService,
@@ -32,11 +33,12 @@ export function createPaymentRouter(
 		const userId = await requireCustomerAuth(req, res);
 		if (userId === null) return;
 
-		const { reservationId } = req.body ?? {};
-		if (!Number.isInteger(reservationId) || reservationId <= 0 || reservationId > 2147483647) {
+		const validation = completePaymentSchema.safeParse(req.body);
+		if (!validation.success) {
 			res.status(400).json({ error: 'reservationId is required and must be a positive 32-bit integer' });
 			return;
 		}
+		const { reservationId } = validation.data;
 
 		try {
 			const order = await orderService.createOrderFromReservation(userId, reservationId);
