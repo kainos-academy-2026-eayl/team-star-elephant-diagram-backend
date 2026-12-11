@@ -247,6 +247,169 @@ jobs:
           fail_action: false
           artifact_name: zap-baseline-dev-report
 
+      - name: Parse ZAP JSON Report
+        id: parse_zap
+        run: |
+          if [ -f report_json.json ]; then
+            # Extract alerts and format for processing
+            jq '.site[0].alerts[] | {
+              name: .name,
+              riskcode: .riskcode,
+              confidence: .confidence,
+              description: .description,
+              instances: (.instances | length)
+            }' report_json.json > zap_findings.json || echo "[]" > zap_findings.json
+            echo "findings_count=$(jq 'length' zap_findings.json)" >> $GITHUB_OUTPUT
+            echo "report_exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "[]" > zap_findings.json
+            echo "findings_count=0" >> $GITHUB_OUTPUT
+            echo "report_exists=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Create Jira tickets from ZAP findings
+        if: steps.parse_zap.outputs.report_exists == 'true' && steps.parse_zap.outputs.findings_count > 0
+        uses: actions/github-script@v7
+        env:
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        with:
+          script: |
+            const fs = require('fs');
+            const findings = JSON.parse(fs.readFileSync('zap_findings.json', 'utf8'));
+
+            // Configuration
+            const JIRA_HOST = 'https://kainos-team-star-elephant.atlassian.net';
+            const PROJECT_KEY = 'KAN';
+            const jiraEmail = process.env.JIRA_EMAIL;
+            const jiraToken = process.env.JIRA_API_TOKEN;
+            const scanUrl = '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}';
+
+            if (!jiraEmail || !jiraToken) {
+              console.error('❌ JIRA_EMAIL and JIRA_API_TOKEN secrets are not configured');
+              console.log('Add these GitHub secrets to enable automatic Jira ticket creation');
+              return;
+            }
+
+            const jiraAuth = Buffer.from(jiraEmail + ':' + jiraToken).toString('base64');
+
+            console.log('Processing ' + findings.length + ' ZAP findings...\n');
+
+            let created = 0;
+            let skipped = 0;
+            let failed = 0;
+
+            for (const finding of findings) {
+              // Skip informational findings (riskcode 0)
+              if (finding.riskcode < 1) continue;
+
+              const riskNames = ['Info', 'Low', 'Medium', 'High', 'Critical'];
+              const priorityNames = ['Lowest', 'Low', 'Medium', 'High', 'Highest'];
+              const title = '[ZAP ' + finding.riskcode + '] ' + finding.name;
+              const priority = priorityNames[finding.riskcode] || 'Medium';
+              const riskLevel = riskNames[finding.riskcode] || 'Unknown';
+
+              console.log('Processing: ' + title);
+              console.log('   Risk: ' + riskLevel + ' | Instances: ' + finding.instances + '\n');
+
+              try {
+                // Search for existing ticket (deduplicate)
+                const searchJql = 'project=' + PROJECT_KEY + ' AND summary~"' + finding.name.substring(0, 50) + '"';
+                const searchUrl = JIRA_HOST + '/rest/api/3/issues/search?jql=' + encodeURIComponent(searchJql) + '&maxResults=1';
+
+                const searchResponse = await fetch(searchUrl, {
+                  method: 'GET',
+                  headers: {
+                    'Authorization': 'Basic ' + jiraAuth,
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json'
+                  }
+                });
+
+                if (!searchResponse.ok) {
+                  throw new Error('Search failed: ' + searchResponse.status + ' ' + searchResponse.statusText);
+                }
+
+                const searchData = await searchResponse.json();
+
+                // Check if ticket already exists
+                if (searchData.issues && searchData.issues.length > 0) {
+                  const existingKey = searchData.issues[0].key;
+                  console.log('   Already exists: ' + existingKey + '\n');
+                  skipped++;
+                  continue;
+                }
+
+                // Prepare ticket description
+                const description = '## ZAP Security Scan Finding\n\n' +
+                  '**Risk Level:** ' + riskLevel + '\n' +
+                  '**Confidence:** ' + finding.confidence + '/100\n' +
+                  '**Instances Found:** ' + finding.instances + '\n\n' +
+                  '## Description\n\n' +
+                  finding.description + '\n\n' +
+                  '## Evidence\n\n' +
+                  '[View Full Scan Report](' + scanUrl + ')';
+
+                // Create new ticket
+                const createUrl = JIRA_HOST + '/rest/api/3/issues';
+                const payload = {
+                  fields: {
+                    project: { key: PROJECT_KEY },
+                    summary: title,
+                    description: {
+                      version: 3,
+                      type: 'doc',
+                      content: [
+                        {
+                          type: 'paragraph',
+                          content: [
+                            { type: 'text', text: description }
+                          ]
+                        }
+                      ]
+                    },
+                    issuetype: { name: 'Task' },
+                    labels: ['zap-dast', 'security', 'automated'],
+                    priority: { name: priority }
+                  }
+                };
+
+                const createResponse = await fetch(createUrl, {
+                  method: 'POST',
+                  headers: {
+                    'Authorization': 'Basic ' + jiraAuth,
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json'
+                  },
+                  body: JSON.stringify(payload)
+                });
+
+                if (!createResponse.ok) {
+                  const errorData = await createResponse.json();
+                  throw new Error('Create failed: ' + JSON.stringify(errorData));
+                }
+
+                const createData = await createResponse.json();
+                console.log('   Created: ' + createData.key + '\n');
+                created++;
+
+              } catch (error) {
+                console.error('   Error: ' + error.message + '\n');
+                failed++;
+              }
+            }
+
+            console.log('===========================');
+            console.log('Summary:');
+            console.log('   Created: ' + created);
+            console.log('   Skipped: ' + skipped);
+            console.log('   Failed: ' + failed);
+            console.log('===========================');
+
+            if (failed > 0) {
+              process.exit(1);
+            }
+
       - name: Summarise important ZAP findings
         working-directory: ${{ github.workspace }}
         run: |
