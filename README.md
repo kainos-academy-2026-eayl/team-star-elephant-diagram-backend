@@ -376,8 +376,8 @@ complete the private access setup.
 ## Database credentials and PII access
 
 The backend and PostgreSQL currently run as containers in the same internal
-Container App. The frontend cannot route directly to the backend or database;
-the backend has internal-only ingress. The backend's user-assigned managed
+Container App. The frontend can reach the backend through environment-internal
+ingress, while PostgreSQL has no separate ingress. The backend's user-assigned managed
 identity reads its Key Vault references, and the frontend uses a separate
 identity that can only pull its image from ACR. Terraform scopes the backend's
 Key Vault read role to the seven referenced secrets instead of granting
