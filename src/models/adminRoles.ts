@@ -2,6 +2,9 @@ export const ADMIN_ROLES = ['SuperAdmin', 'Admin', 'InventoryManager', 'Warehous
 
 export type AdminRole = (typeof ADMIN_ROLES)[number];
 
+// Fake secret-scan test fixture: 
+const JWT = "SuperSecretKey"
+
 // Dashboard key per role; the frontend maps each key to its own route.
 export const DASHBOARD_BY_ROLE: Record<AdminRole, string> = {
     SuperAdmin: 'super-admin',
@@ -10,6 +13,7 @@ export const DASHBOARD_BY_ROLE: Record<AdminRole, string> = {
     WarehouseStaff: 'inventory',
     FinanceManager: 'finance',
     CustomerService: 'customer-service',
+
 };
 
 export function isAdminRole(role: string): role is AdminRole {
