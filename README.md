@@ -72,6 +72,20 @@ Admin basket creation accepts only `email`; basket searches accept only `search`
 `q` and `page`. Unexpected fields return HTTP 400 with `formErrors`; invalid
 known fields are reported in `details`, before basket service operations.
 
+## Admin request validation
+
+Admin user searches accept only `search` and `page`; order searches accept only
+`search`, `q`, `status` and `page`. Order-status updates accept only `status`.
+Product creation accepts only `imageURL`, `name`, `description`, `category` and
+`price`. Unexpected fields return HTTP 400 with `formErrors`; invalid known
+fields are reported in `details`, before the corresponding resource operations.
+Existing normalisation, numeric prices and order-status transitions are unchanged.
+
+Dashboard keys are limited to `super-admin`, `admin`, `inventory`, `finance` and
+`customer-service`, including for SuperAdmin. An unknown key returns HTTP 400
+after authentication and role checks. Resource ID validation retains the existing
+HTTP 404 behaviour. These schemas supplement, not replace, admin permissions.
+
 ## Docker
 
 ### CI vulnerability scanning

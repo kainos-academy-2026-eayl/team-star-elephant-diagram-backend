@@ -17,4 +17,4 @@ export const createProductSchema = z.object({
 		.finite('Price must be a number').gt(0, 'Price must be greater than zero')
 		.max(99_999_999.99, 'Price must be at most 99999999.99')
 		.refine((price) => Math.round(price * 100) / 100 === price, 'Price must have at most 2 decimal places')),
-});
+}).strict();
