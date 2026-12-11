@@ -247,168 +247,42 @@ jobs:
           fail_action: false
           artifact_name: zap-baseline-dev-report
 
-      - name: Parse ZAP JSON Report
-        id: parse_zap
+      - name: Collect ZAP findings for Jira review
+        working-directory: ${{ github.workspace }}
         run: |
-          if [ -f report_json.json ]; then
-            # Extract alerts and format for processing
-            jq '.site[0].alerts[] | {
-              name: .name,
-              riskcode: .riskcode,
-              confidence: .confidence,
-              description: .description,
-              instances: (.instances | length)
-            }' report_json.json > zap_findings.json || echo "[]" > zap_findings.json
-            echo "findings_count=$(jq 'length' zap_findings.json)" >> $GITHUB_OUTPUT
-            echo "report_exists=true" >> $GITHUB_OUTPUT
-          else
-            echo "[]" > zap_findings.json
-            echo "findings_count=0" >> $GITHUB_OUTPUT
-            echo "report_exists=false" >> $GITHUB_OUTPUT
-          fi
+          node <<'NODE'
+          const fs = require('fs');
+          const report = JSON.parse(fs.readFileSync('report_json.json', 'utf8'));
+          const stripHtml = (text = '') => text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+          const findings = report.site.flatMap(site => site.alerts)
+            .filter(alert => Number(alert.riskcode) >= 1)
+            .map(alert => ({
+              pluginId: String(alert.pluginid),
+              name: alert.name,
+              riskCode: Number(alert.riskcode),
+              riskDesc: alert.riskdesc,
+              description: stripHtml(alert.desc),
+              solution: stripHtml(alert.solution),
+              instances: (alert.instances || []).map(i => `${i.method || 'GET'} ${i.uri}`),
+            }))
+            .sort((a, b) => b.riskCode - a.riskCode);
+          fs.writeFileSync('zap-findings.json', JSON.stringify(findings, null, 2));
 
-      - name: Create Jira tickets from ZAP findings
-        if: steps.parse_zap.outputs.report_exists == 'true' && steps.parse_zap.outputs.findings_count > 0
-        uses: actions/github-script@v7
-        env:
-          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
-          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          const summary = ['## ZAP findings awaiting Jira review', ''];
+          if (findings.length === 0) summary.push('None found.');
+          for (const f of findings) {
+            summary.push(`- **${f.riskDesc}**: ${f.name} [ZAP ${f.pluginId}] (${f.instances.length} instances)`);
+          }
+          summary.push('', 'Approve the `zap-review` environment on the "Create Jira tickets" job to raise tickets for any of these not already in Jira.');
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary.join('\n') + '\n');
+          NODE
+
+      - name: Upload ZAP findings for Jira review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          script: |
-            const fs = require('fs');
-            const findings = JSON.parse(fs.readFileSync('zap_findings.json', 'utf8'));
-
-            // Configuration
-            const JIRA_HOST = 'https://kainos-team-star-elephant.atlassian.net';
-            const PROJECT_KEY = 'KAN';
-            const jiraEmail = process.env.JIRA_EMAIL;
-            const jiraToken = process.env.JIRA_API_TOKEN;
-            const scanUrl = '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}';
-
-            if (!jiraEmail || !jiraToken) {
-              console.error('❌ JIRA_EMAIL and JIRA_API_TOKEN secrets are not configured');
-              console.log('Add these GitHub secrets to enable automatic Jira ticket creation');
-              return;
-            }
-
-            const jiraAuth = Buffer.from(jiraEmail + ':' + jiraToken).toString('base64');
-
-            console.log('Processing ' + findings.length + ' ZAP findings...\n');
-
-            let created = 0;
-            let skipped = 0;
-            let failed = 0;
-
-            for (const finding of findings) {
-              // Skip informational findings (riskcode 0)
-              if (finding.riskcode < 1) continue;
-
-              const riskNames = ['Info', 'Low', 'Medium', 'High', 'Critical'];
-              const priorityNames = ['Lowest', 'Low', 'Medium', 'High', 'Highest'];
-              const title = '[ZAP ' + finding.riskcode + '] ' + finding.name;
-              const priority = priorityNames[finding.riskcode] || 'Medium';
-              const riskLevel = riskNames[finding.riskcode] || 'Unknown';
-
-              console.log('Processing: ' + title);
-              console.log('   Risk: ' + riskLevel + ' | Instances: ' + finding.instances + '\n');
-
-              try {
-                // Search for existing ticket (deduplicate)
-                const searchJql = 'project=' + PROJECT_KEY + ' AND summary~"' + finding.name.substring(0, 50) + '"';
-                const searchUrl = JIRA_HOST + '/rest/api/3/issues/search?jql=' + encodeURIComponent(searchJql) + '&maxResults=1';
-
-                const searchResponse = await fetch(searchUrl, {
-                  method: 'GET',
-                  headers: {
-                    'Authorization': 'Basic ' + jiraAuth,
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json'
-                  }
-                });
-
-                if (!searchResponse.ok) {
-                  throw new Error('Search failed: ' + searchResponse.status + ' ' + searchResponse.statusText);
-                }
-
-                const searchData = await searchResponse.json();
-
-                // Check if ticket already exists
-                if (searchData.issues && searchData.issues.length > 0) {
-                  const existingKey = searchData.issues[0].key;
-                  console.log('   Already exists: ' + existingKey + '\n');
-                  skipped++;
-                  continue;
-                }
-
-                // Prepare ticket description
-                const description = '## ZAP Security Scan Finding\n\n' +
-                  '**Risk Level:** ' + riskLevel + '\n' +
-                  '**Confidence:** ' + finding.confidence + '/100\n' +
-                  '**Instances Found:** ' + finding.instances + '\n\n' +
-                  '## Description\n\n' +
-                  finding.description + '\n\n' +
-                  '## Evidence\n\n' +
-                  '[View Full Scan Report](' + scanUrl + ')';
-
-                // Create new ticket
-                const createUrl = JIRA_HOST + '/rest/api/3/issues';
-                const payload = {
-                  fields: {
-                    project: { key: PROJECT_KEY },
-                    summary: title,
-                    description: {
-                      version: 3,
-                      type: 'doc',
-                      content: [
-                        {
-                          type: 'paragraph',
-                          content: [
-                            { type: 'text', text: description }
-                          ]
-                        }
-                      ]
-                    },
-                    issuetype: { name: 'Task' },
-                    labels: ['zap-dast', 'security', 'automated'],
-                    priority: { name: priority }
-                  }
-                };
-
-                const createResponse = await fetch(createUrl, {
-                  method: 'POST',
-                  headers: {
-                    'Authorization': 'Basic ' + jiraAuth,
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json'
-                  },
-                  body: JSON.stringify(payload)
-                });
-
-                if (!createResponse.ok) {
-                  const errorData = await createResponse.json();
-                  throw new Error('Create failed: ' + JSON.stringify(errorData));
-                }
-
-                const createData = await createResponse.json();
-                console.log('   Created: ' + createData.key + '\n');
-                created++;
-
-              } catch (error) {
-                console.error('   Error: ' + error.message + '\n');
-                failed++;
-              }
-            }
-
-            console.log('===========================');
-            console.log('Summary:');
-            console.log('   Created: ' + created);
-            console.log('   Skipped: ' + skipped);
-            console.log('   Failed: ' + failed);
-            console.log('===========================');
-
-            if (failed > 0) {
-              process.exit(1);
-            }
+          name: zap-findings
+          path: zap-findings.json
+          retention-days: 7
 
       - name: Summarise important ZAP findings
         working-directory: ${{ github.workspace }}
@@ -426,6 +300,118 @@ jobs:
             console.log(`- **${alert.riskdesc}**: ${alert.name}`);
           }
           console.log('\nDownload the zap-baseline-dev-report artifact for the full report.');
+          NODE
+
+  zap-jira-tickets:
+    name: Create Jira tickets from ZAP findings
+    needs: terraform-deploy
+    if: >-
+      !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'push' &&
+      needs.terraform-deploy.result == 'success'
+    environment: zap-review
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      JIRA_BASE_URL: https://kainos-team-star-elephant.atlassian.net
+      JIRA_PROJECT_KEY: KAN
+      JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+      SCAN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Download ZAP findings
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: zap-findings
+
+      - name: Create Jira tickets for new findings
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const { JIRA_BASE_URL, JIRA_PROJECT_KEY, JIRA_EMAIL, JIRA_API_TOKEN, SCAN_URL } = process.env;
+          if (!JIRA_EMAIL || !JIRA_API_TOKEN) {
+            console.error('::error::Set the JIRA_EMAIL and JIRA_API_TOKEN secrets.');
+            process.exit(1);
+          }
+
+          const auth = Buffer.from(`${JIRA_EMAIL}:${JIRA_API_TOKEN}`).toString('base64');
+          const jira = async (path, body) => {
+            const res = await fetch(`${JIRA_BASE_URL}${path}`, {
+              method: 'POST',
+              headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify(body),
+            });
+            if (!res.ok) throw new Error(`${path} returned ${res.status}: ${await res.text()}`);
+            return res.json();
+          };
+
+          const priorityFor = { 3: 'High', 2: 'Medium', 1: 'Low' };
+          const paragraph = text => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+          const heading = text => ({ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text }] });
+          const bullets = items => ({
+            type: 'bulletList',
+            content: items.map(item => ({ type: 'listItem', content: [paragraph(item)] })),
+          });
+
+          (async () => {
+          const findings = JSON.parse(fs.readFileSync('zap-findings.json', 'utf8'));
+          const summary = ['## Jira tickets from ZAP findings', ''];
+          let failed = 0;
+
+          for (const f of findings) {
+            const tag = `ZAP ${f.pluginId}`;
+            try {
+              // Existing tickets (any status) are matched by the [ZAP <pluginId>] tag in the summary, e.g. KAN-156.
+              const existing = await jira('/rest/api/3/search/jql', {
+                jql: `project = "${JIRA_PROJECT_KEY}" AND (labels = "zap-${f.pluginId}" OR summary ~ "\\"${tag}\\"")`,
+                maxResults: 1,
+                fields: ['key'],
+              });
+              if (existing.issues?.length) {
+                summary.push(`- Skipped ${f.name} [${tag}]: already tracked in ${existing.issues[0].key}`);
+                continue;
+              }
+
+              const shown = f.instances.slice(0, 10);
+              const created = await jira('/rest/api/3/issue', {
+                fields: {
+                  project: { key: JIRA_PROJECT_KEY },
+                  issuetype: { name: 'Task' },
+                  summary: `Review ${f.name} [${tag}]`,
+                  priority: { name: priorityFor[f.riskCode] || 'Medium' },
+                  labels: ['zap-dast', `zap-${f.pluginId}`],
+                  description: {
+                    type: 'doc',
+                    version: 1,
+                    content: [
+                      heading('Finding'),
+                      paragraph(`Risk: ${f.riskDesc}`),
+                      paragraph(f.description || 'No description provided by ZAP.'),
+                      heading('Suggested solution'),
+                      paragraph(f.solution || 'No solution provided by ZAP.'),
+                      heading(`Instances (${f.instances.length})`),
+                      ...(shown.length ? [bullets(shown)] : [paragraph('None listed.')]),
+                      ...(f.instances.length > shown.length ? [paragraph(`...and ${f.instances.length - shown.length} more.`)] : []),
+                      heading('Evidence'),
+                      paragraph(`Scan run: ${SCAN_URL}`),
+                    ],
+                  },
+                },
+              });
+              summary.push(`- Created ${created.key}: ${f.name} [${tag}]`);
+            } catch (error) {
+              failed++;
+              console.error(`::error::Failed for ${f.name} [${tag}]: ${error.message}`);
+              summary.push(`- Failed ${f.name} [${tag}]: see job log`);
+            }
+          }
+
+          if (findings.length === 0) summary.push('No findings to raise.');
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary.join('\n') + '\n');
+          if (failed > 0) process.exit(1);
+          })();
           NODE
 
   terraform-prod-plan:
