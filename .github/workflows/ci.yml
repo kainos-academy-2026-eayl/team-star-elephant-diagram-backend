@@ -9,12 +9,13 @@ permissions: {}
 
 jobs:
   secret-scan:
-    name: Secret scan (TruffleHog)
+    name: Secret and IaC scans (TruffleHog and Checkov)
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
+      security-events: write
     steps:
       - name: Check out code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -26,16 +27,6 @@ jobs:
           version: "3.100.1"
           extra_args: --results=verified,unknown,unverified
 
-  checkov:
-    name: IaC scan (Checkov)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      security-events: write
-    steps:
-      - name: Check out code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Run Checkov
         id: checkov
         uses: bridgecrewio/checkov-action@fbad74212186c2f7e34d7c9ca11520926da12d14 # v12
@@ -48,7 +39,7 @@ jobs:
           output_format: cli,sarif
           output_file_path: console,checkov.sarif
       - name: Publish Checkov summary
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.checkov.outcome == 'success' || steps.checkov.outcome == 'failure') }}
         run: |
           {
             echo '### Checkov IaC scan'
@@ -154,7 +145,7 @@ jobs:
           retention-days: 1
   trivy:
     name: Trivy vulnerability scan
-    needs: build
+    needs: secret-scan
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -270,7 +261,7 @@ jobs:
     name: Terraform Plan
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: build
+    needs: secret-scan
     permissions:
       contents: read
       id-token: write
