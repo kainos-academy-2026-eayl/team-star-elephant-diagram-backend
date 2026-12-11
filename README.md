@@ -328,6 +328,22 @@ to a fresh database; the Docker image does not repair or bypass migrations.
 Check HTTP connectivity with `curl http://localhost:3001/health`. This endpoint
 does not check database connectivity.
 
+## Observability workbook audit
+
+The observability workbook grants the built-in **Workbook Contributor** role only
+to the Entra ID groups listed in `workbook_editor_group_object_ids`, scoped to
+that workbook. Set `TF_VAR_workbook_editor_group_object_ids` to a JSON array of
+group object IDs before planning. Review inherited Azure RBAC assignments too:
+broader roles such as Contributor or Owner can also edit the workbook.
+
+Subscription Administrative activity logs are sent to Log Analytics and a
+private storage container. The workbook displays successful and failed workbook
+write/delete operations with caller, operation, resource ID, and timestamp.
+Log Analytics keeps data for 30 days; the storage archive retains it for 365
+days under a locked immutability policy. Locking is irreversible, prevents
+early log deletion, and also prevents deleting the container or its storage
+account while the policy is in effect.
+
 ## Azure deployment: Stage 1 - Key Vault
 
 [Terraform](my-infrastructure/main.tf) creates an empty Standard Key Vault in

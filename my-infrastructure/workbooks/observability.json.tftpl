@@ -443,6 +443,23 @@
         ]
       },
       "name": "query - 8"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "AzureActivity\n| where ResourceId =~ '${workbook_id}'\n| where OperationNameValue in~ ('MICROSOFT.INSIGHTS/WORKBOOKS/WRITE', 'MICROSOFT.INSIGHTS/WORKBOOKS/DELETE')\n| project TimeGenerated, Caller, OperationNameValue, ActivityStatusValue, ResourceId\n| order by TimeGenerated desc\n| take 100",
+        "size": 0,
+        "title": "Observability workbook changes",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "crossComponentResources": [
+          "{Workspace}"
+        ],
+        "visualization": "table"
+      },
+      "name": "workbook changes"
     }
   ],
   "fallbackResourceIds": [
