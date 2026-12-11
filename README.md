@@ -321,11 +321,18 @@ does not check database connectivity.
 
 [Terraform](my-infrastructure/main.tf) creates an empty Standard Key Vault in
 the existing resource group. It uses the authenticated Azure tenant, Azure
-RBAC, and the existing environment and random suffix for naming.
-Public network access is disabled, the firewall denies access by default,
-and trusted-service bypass is disabled. Soft-deleted vaults and secrets are
-retained for seven days. Purge protection cannot be disabled once enabled
-and prevents early permanent deletion.
+RBAC, and the existing environment and random suffix for naming. The backend
+managed identity receives **Key Vault Secrets User** only on the individual
+secrets it references. The frontend has a separate identity with ACR pull
+access and no Key Vault role. Soft-deleted vaults and secrets are retained for
+seven days. Purge protection cannot be disabled once enabled and prevents
+early permanent deletion.
+
+The vault currently allows public network access because the Container Apps
+environment is not VNet-integrated and has no private endpoint path to the
+vault. RBAC still controls secret reads, but this is not network isolation;
+restricting the vault to private access requires the Container Apps networking
+and private DNS remediation described below.
 
 From the backend repository, deploy using the existing remote state:
 
@@ -351,9 +358,9 @@ permission to create the vault and access the existing Terraform state.
 Alternatively, the existing backend GitHub Actions Terraform deployment job
 can create the vault after these changes are merged.
 
-This stage deliberately does not create secrets, secret data sources, app
-identities, or role assignments. Do not put cloud secret values into Terraform,
-GitHub Actions, committed files, or local deployment env files.
+This stage deliberately does not create secret values. Do not put cloud secret
+values into Terraform, GitHub Actions, committed files, or local deployment
+env files.
 
 Before adding secrets, provision a private endpoint, private DNS, and an
 administration path into its VNet, such as an approved VPN or an accessible
@@ -376,8 +383,46 @@ Add any other secrets required by the applications separately.
 Non-secret settings and feature flags remain ordinary Container Apps
 environment variables.
 
-Keep public access disabled if secret creation is blocked; complete the
-private access setup rather than opening the vault to all networks.
+Do not broaden network access as a workaround for blocked secret creation;
+complete the private access setup.
+
+## Database credentials and PII access
+
+The backend and PostgreSQL currently run as containers in the same internal
+Container App. The frontend can reach the backend through environment-internal
+ingress, while PostgreSQL has no separate ingress. The backend's user-assigned managed
+identity reads its Key Vault references, and the frontend uses a separate
+identity that can only pull its image from ACR. Terraform scopes the backend's
+Key Vault read role to the seven referenced secrets instead of granting
+vault-wide access.
+
+This does **not** yet remove database credentials or fully restrict database
+permissions. The bundled PostgreSQL image does not support Azure Managed
+Identity authentication, so the database URL and PostgreSQL password remain
+Key Vault secrets. In addition, `POSTGRES_USER` is the environment name
+(`dev`/`prod`), which is the PostgreSQL bootstrap superuser and is also used
+by the backend connection URL. This gives the application more database
+privilege than it needs to serve requests and protect PII. Container Apps
+currently has no VNet/private endpoint setup for private Key Vault traffic,
+and the sidecar database is ephemeral rather than a managed, persistent
+database service.
+
+Remediation plan:
+
+1. Replace the PostgreSQL sidecar with Azure Database for PostgreSQL Flexible
+   Server in private networking, enable Microsoft Entra authentication, and
+   connect the backend with its managed identity. Migrate and verify the data
+   before cutover; then rotate and remove `database-url` and
+   `postgres-password` from Key Vault.
+2. Use separate database principals for migrations and application traffic.
+   Keep DDL privileges with the deployment/migration identity; grant the
+   runtime identity only the required schema access and table/sequence
+   operations. Validate each API flow and migration against those grants.
+3. Integrate Container Apps with the VNet, add private endpoints and private
+   DNS for Key Vault and PostgreSQL, then disable public network access once
+   both environments and deployment paths are verified.
+4. Remove any pre-existing vault-wide or inherited Key Vault grants to the
+   workload identities after confirming the secret-scoped permissions work.
 
 ## Frontend integration
 
