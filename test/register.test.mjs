@@ -141,6 +141,33 @@ test('POST /register returns 400 and creates no duplicate for an already registe
   assert.equal(users.size, 1)
 })
 
+test('POST /register rejects unexpected fields before looking up or creating a user', async (t) => {
+  const lookup = t.mock.method(inMemoryUserRepository, 'findByEmail')
+  const create = t.mock.method(inMemoryUserRepository, 'create')
+  const response = await register({ ...validBody, role: 'SuperAdmin', userId: 99 })
+
+  assert.equal(response.status, 400)
+  const body = await response.json()
+  assert.equal(body.error, 'Invalid registration details')
+  assert.deepEqual(body.details, {})
+  assert.match(body.formErrors.join(' '), /role/)
+  assert.match(body.formErrors.join(' '), /userId/)
+  assert.equal(lookup.mock.callCount(), 0)
+  assert.equal(create.mock.callCount(), 0)
+  assert.equal(users.size, 0)
+})
+
+test('POST /register reports field errors alongside unexpected fields', async () => {
+  const response = await register({ ...validBody, password: 'short', role: 'Admin' })
+  assert.equal(response.status, 400)
+  const body = await response.json()
+  assert.equal(body.error, 'Invalid registration details')
+  assert.deepEqual(Object.keys(body.details), ['password'])
+  assert.ok(body.details.password.length > 0)
+  assert.match(body.formErrors.join(' '), /role/)
+  assert.equal(users.size, 0)
+})
+
 for (const [name, body] of [
   ['invalid email', { ...validBody, email: 'not-an-email' }],
   ['short password', { ...validBody, password: 'short' }],
