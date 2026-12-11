@@ -55,6 +55,10 @@ body containing only `reservationId`, a numeric integer from 1 to 2,147,483,647.
 Numeric strings, out-of-range values and additional fields are rejected with
 HTTP 400 before the order service is called. Authentication is checked first.
 
+Product IDs for `GET /products/:id` and
+`GET /products/:productId/available-quantity` must resolve to positive integers
+no larger than 2,147,483,647. Invalid IDs return HTTP 400 before database access.
+
 ## Docker
 
 ### CI vulnerability scanning
