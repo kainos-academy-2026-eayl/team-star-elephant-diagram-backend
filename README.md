@@ -48,7 +48,7 @@ curl http://localhost:3001/
 
 The health check's `time` is the current UTC time in ISO 8601 format.
 
-## Payment request validation
+## Request validation
 
 `POST /payment/complete-payment` requires a customer access token and a JSON
 body containing only `reservationId`, a numeric integer from 1 to 2,147,483,647.
@@ -60,6 +60,12 @@ object containing message arrays for each invalid or unexpected field.
 Product IDs for `GET /products/:id` and
 `GET /products/:productId/available-quantity` must resolve to positive integers
 no larger than 2,147,483,647. Invalid IDs return HTTP 400 before database access.
+
+`PUT /profile/shipping-address` requires customer authentication and accepts only
+`addressLine1`, optional `addressLine2`, `city` and `postcode`. Values are trimmed;
+required fields cannot be blank. Address lines are limited to 100 characters,
+city to 50 and postcode to 20. Invalid fields return HTTP 400 with `details`;
+unexpected fields and invalid body shapes are reported in `formErrors`.
 
 ## Docker
 

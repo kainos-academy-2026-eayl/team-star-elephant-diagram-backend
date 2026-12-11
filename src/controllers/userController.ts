@@ -9,6 +9,7 @@ import type { TokenService } from '../services/tokenService';
 import { sendTokens } from './authController';
 import { loginSchema } from '../validators/loginSchema';
 import { registerSchema } from '../validators/registerSchema';
+import { shippingAddressSchema } from '../validators/shippingAddressSchema';
 
 export function userController(
     userService: UserService,
@@ -107,15 +108,15 @@ export function userController(
             return;
         }
 
-        const addressValidation = z.object({
-            addressLine1: z.string().min(1).max(100),
-            addressLine2: z.string().max(100).optional(),
-            city: z.string().min(1).max(50),
-            postcode: z.string().min(1).max(20),
-        }).safeParse(req.body);
+        const addressValidation = shippingAddressSchema.safeParse(req.body);
 
         if (!addressValidation.success) {
-            res.status(400).json({ error: 'Invalid address details', details: z.flattenError(addressValidation.error).fieldErrors });
+            const { fieldErrors, formErrors } = z.flattenError(addressValidation.error);
+            res.status(400).json({
+                error: 'Invalid address details',
+                details: fieldErrors,
+                ...(formErrors.length > 0 ? { formErrors } : {}),
+            });
             return;
         }
 
