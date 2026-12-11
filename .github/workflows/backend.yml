@@ -311,6 +311,9 @@ jobs:
       github.event_name == 'push' &&
       needs.terraform-deploy.result == 'success'
     environment: zap-review
+    concurrency:
+      group: zap-jira-KAN
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
