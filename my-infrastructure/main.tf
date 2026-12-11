@@ -7,8 +7,9 @@ locals {
     managed_by  = "terraform"
     purpose     = "practice storage for team-star-elephant"
   }
-  backend_app_name  = "sed-backend-${local.environment}-${random_integer.suffix.result}"
-  frontend_app_name = "sed-frontend-${local.environment}-${random_integer.suffix.result}"
+  backend_app_name     = "sed-backend-${local.environment}-${random_integer.suffix.result}"
+  frontend_app_name    = "sed-frontend-${local.environment}-${random_integer.suffix.result}"
+  audit_retention_days = 365
 }
 resource "random_integer" "suffix" {
   min = 1000
@@ -307,6 +308,31 @@ resource "azurerm_log_analytics_workspace" "monitoring" {
   }
 }
 
+resource "azurerm_storage_account" "workbook_audit" {
+  name                            = "sedaudit${local.environment}${random_integer.suffix.result}"
+  resource_group_name             = module.resource_group.name
+  location                        = module.resource_group.location
+  account_tier                    = "Standard"
+  account_replication_type        = "LRS"
+  https_traffic_only_enabled      = true
+  min_tls_version                 = "TLS1_2"
+  allow_nested_items_to_be_public = false
+  tags                            = local.common_tags
+}
+
+resource "azurerm_storage_container" "workbook_audit" {
+  name                  = "insights-activity-logs"
+  storage_account_id    = azurerm_storage_account.workbook_audit.id
+  container_access_type = "private"
+}
+
+resource "azurerm_storage_container_immutability_policy" "workbook_audit" {
+  storage_container_resource_manager_id = azurerm_storage_container.workbook_audit.resource_manager_id
+  immutability_period_in_days           = local.audit_retention_days
+  protected_append_writes_enabled       = true
+  locked                                = true
+}
+
 resource "random_uuid" "observability_workbook" {}
 
 resource "azurerm_application_insights_workbook" "observability" {
@@ -325,6 +351,30 @@ resource "azurerm_application_insights_workbook" "observability" {
     log_analytics_workspace_name = azurerm_log_analytics_workspace.monitoring.name
     log_analytics_workspace_id   = azurerm_log_analytics_workspace.monitoring.id
     app_insights_id              = azurerm_application_insights.monitoring.id
+    workbook_id                  = "${module.resource_group.id}/providers/Microsoft.Insights/workbooks/${random_uuid.observability_workbook.result}"
   })
+}
+
+resource "azurerm_role_assignment" "workbook_editor" {
+  for_each = var.workbook_editor_group_object_ids
+
+  name                 = uuidv5("url", "${azurerm_application_insights_workbook.observability.id}|${each.value}|Workbook Contributor")
+  scope                = azurerm_application_insights_workbook.observability.id
+  role_definition_name = "Workbook Contributor"
+  principal_id         = each.value
+  principal_type       = "Group"
+}
+
+resource "azurerm_monitor_diagnostic_setting" "workbook_audit" {
+  name                       = "workbook-audit"
+  target_resource_id         = "/subscriptions/${data.azurerm_client_config.current.subscription_id}"
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.monitoring.id
+  storage_account_id         = azurerm_storage_account.workbook_audit.id
+
+  enabled_log {
+    category = "Administrative"
+  }
+
+  depends_on = [azurerm_storage_container_immutability_policy.workbook_audit]
 }
 
