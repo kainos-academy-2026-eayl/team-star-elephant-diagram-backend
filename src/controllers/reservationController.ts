@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { productIdParamSchema } from '../validators/productIdSchema';
 import {
   createCheckoutReservation,
   cancelReservation,
@@ -90,11 +91,12 @@ export class ReservationController {
 
   /** GET /products/:productId/available-quantity */
   static async getAvailableQuantity(req: Request, res: Response) {
-    const productId = Number(req.params.productId);
-    if (!Number.isInteger(productId) || productId <= 0) {
+    const validation = productIdParamSchema.safeParse({ id: req.params.productId });
+    if (!validation.success) {
       res.status(400).json({ error: 'Invalid product id' });
       return;
     }
+    const productId = validation.data.id;
     try {
       res.json({ productId, availableQuantity: await getAvailableQuantity(productId) });
     } catch (error) {

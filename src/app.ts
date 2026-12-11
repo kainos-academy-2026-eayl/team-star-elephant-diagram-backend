@@ -31,6 +31,7 @@ import { createConsoleResetDelivery, PasswordResetService, type PasswordResetDel
 import { passwordResetController } from './controllers/passwordResetController';
 import { createReservationRouter } from './controllers/reservationRouter';
 import { reservationCleanupMiddleware } from './middleware/reservationCleanup';
+import { z } from 'zod';
 import prisma from './prismaClient';
 import { InventoryService } from './services/inventoryService';
 import { createInventoryRouter } from './routes/inventoryRoutes';
@@ -130,6 +131,14 @@ export function createApp({
 	app.use((error: unknown, _req: Request, res: Response, next: NextFunction) => {
 		if (error instanceof SyntaxError && 'status' in error && error.status === 400) {
 			res.status(400).json({ error: 'Malformed JSON body' });
+			return;
+		}
+		if (error instanceof z.ZodError) {
+			res.status(400).json({ error: 'Invalid request', details: z.flattenError(error).fieldErrors });
+			return;
+		}
+		if (typeof error === 'object' && error !== null && 'type' in error && error.type === 'entity.too.large') {
+			res.status(413).json({ error: 'Request body too large' });
 			return;
 		}
 		next(error);
