@@ -359,7 +359,19 @@ jobs:
           });
 
           (async () => {
-          const findings = JSON.parse(fs.readFileSync('zap-findings.json', 'utf8'));
+          const findingsByPlugin = new Map();
+          for (const finding of JSON.parse(fs.readFileSync('zap-findings.json', 'utf8'))) {
+            const existing = findingsByPlugin.get(finding.pluginId);
+            if (existing) {
+              existing.instances = [...new Set([...existing.instances, ...finding.instances])];
+            } else {
+              findingsByPlugin.set(finding.pluginId, {
+                ...finding,
+                instances: [...new Set(finding.instances)],
+              });
+            }
+          }
+          const findings = [...findingsByPlugin.values()];
           const summary = ['## Jira tickets from ZAP findings', ''];
           let failed = 0;
 
