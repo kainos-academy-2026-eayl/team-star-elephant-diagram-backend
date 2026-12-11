@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Prisma } from '@prisma/client';
 import prisma from '../src/prismaClient.ts';
-import { convertReservationToOrder, ReservationError } from '../src/services/reservationService.ts';
+import { cancelReservation, convertReservationToOrder, ReservationError } from '../src/services/reservationService.ts';
 
 function paymentTransaction(t, { expired = false, missing = false, failOrder = false, failClear = false } = {}) {
 	const state = {
@@ -79,3 +79,41 @@ for (const scenario of ['expired', 'missing', 'failOrder', 'failClear']) {
 		assert.deepEqual(state, before);
 	});
 }
+
+test('cancelReservation enforces userId ownership and leaves another user reservation active', async (t) => {
+	const state = {
+		reservation: { reservationId: 7, userId: 3, status: 'ACTIVE' },
+		reservedQuantity: 2,
+	};
+	const originalTransaction = prisma.$transaction;
+	t.after(() => { prisma.$transaction = originalTransaction; });
+	prisma.$transaction = async (operation) => operation({
+		reservation: {
+			updateMany: async ({ where, data }) => {
+				if (
+					where.reservationId === state.reservation.reservationId &&
+					where.userId === state.reservation.userId &&
+					where.status === state.reservation.status
+				) {
+					state.reservation.status = data.status;
+					return { count: 1 };
+				}
+				return { count: 0 };
+			},
+		},
+		reservationItem: { findMany: async () => [{ productId: 11, quantity: 2 }] },
+		inventory: {
+			findFirst: async () => ({ inventoryId: 1, reservedQuantity: state.reservedQuantity }),
+			update: async ({ data }) => { state.reservedQuantity = data.reservedQuantity; },
+		},
+	});
+
+	await assert.rejects(cancelReservation(7, 4), (error) => error instanceof ReservationError && error.status === 404);
+	assert.equal(state.reservation.status, 'ACTIVE');
+	assert.equal(state.reservedQuantity, 2);
+
+	const result = await cancelReservation(7, 3);
+	assert.equal(result.success, true);
+	assert.equal(state.reservation.status, 'CANCELLED');
+	assert.equal(state.reservedQuantity, 0);
+});
