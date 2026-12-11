@@ -21,7 +21,12 @@ export function userController(
     router.post('/register', createAuthRateLimiter(rateLimitOptions), async (req: Request, res: Response) => {
         const registerValidation = registerSchema.safeParse(req.body);
         if (!registerValidation.success) {
-            res.status(400).json({ error: 'Invalid registration details', details: z.flattenError(registerValidation.error).fieldErrors });
+            const { fieldErrors, formErrors } = z.flattenError(registerValidation.error);
+            res.status(400).json({
+                error: 'Invalid registration details',
+                details: fieldErrors,
+                ...(formErrors.length > 0 ? { formErrors } : {}),
+            });
             return;
         }
 
@@ -41,9 +46,11 @@ export function userController(
     router.post('/login', createAuthRateLimiter(rateLimitOptions), async (req: Request, res: Response) => {
         const loginValidation = loginSchema.safeParse(req.body);
         if (!loginValidation.success) {
+            const { fieldErrors, formErrors } = z.flattenError(loginValidation.error);
             res.status(400).json({
                 error: 'Invalid login details',
-                details: z.flattenError(loginValidation.error).fieldErrors,
+                details: fieldErrors,
+                ...(formErrors.length > 0 ? { formErrors } : {}),
             });
             return;
         }
