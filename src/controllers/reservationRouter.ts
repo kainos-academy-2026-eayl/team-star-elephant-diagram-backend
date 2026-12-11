@@ -1,6 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { createAuthRateLimiter } from '../middleware/authRateLimiter';
-import { requireAdmin } from '../middleware/requireAdmin';
+import { requireAdmin, requirePermission } from '../middleware/requireAdmin';
+import type { AdminUserService } from '../services/AdminUserService';
 import type { TokenService } from '../services/tokenService';
 import ReservationController from './reservationController';
 
@@ -20,9 +21,34 @@ function requireCustomer(tokens: TokenService) {
   };
 }
 
-export function createReservationRouter(tokens: TokenService): Router {
+export function createReservationRouter(tokens: TokenService, adminService: AdminUserService): Router {
   const router = Router();
   const requireCustomerAuth = requireCustomer(tokens);
+
+  const rejectCustomerOnAdminRoute = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const header = req.get('authorization') ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (token && (await tokens.verifyCustomerAccessToken(token))) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    next();
+  };
+
+  const requireCurrentAdmin = async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const admin = await adminService.findById(res.locals.admin?.adminId ?? -1);
+      if (!admin) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      res.locals.currentAdmin = admin;
+      next();
+    } catch (error) {
+      console.error('Admin lookup failed', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  };
 
   // Checkout - Create reservation from basket
   router.post('/checkout/reserve', requireCustomerAuth, ReservationController.createCheckoutReservation);
@@ -40,7 +66,15 @@ export function createReservationRouter(tokens: TokenService): Router {
   router.get('/products/:productId/available-quantity', ReservationController.getAvailableQuantity);
 
   // Admin cleanup (for testing/admin)
-  router.post('/admin/cleanup-reservations', createAuthRateLimiter(), requireAdmin(tokens), ReservationController.cleanupExpiredReservations);
+  router.post(
+    '/admin/cleanup-reservations',
+    createAuthRateLimiter(),
+    rejectCustomerOnAdminRoute,
+    requireAdmin(tokens),
+    requireCurrentAdmin,
+    requirePermission('inventory', 'update'),
+    ReservationController.cleanupExpiredReservations,
+  );
 
   return router;
 }

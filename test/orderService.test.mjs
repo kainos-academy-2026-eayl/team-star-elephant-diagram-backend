@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { OrderError, OrderService } from '../src/services/orderService.ts';
+import { OrderError, OrderService, ReservationOwnershipError } from '../src/services/orderService.ts';
 
 test('order creation consumes an active reservation in the order transaction', async () => {
 	const now = new Date(Date.now() + 60_000);
@@ -104,4 +104,66 @@ test('order lookup returns the purchase-time unit price', async () => {
 	const result = await orderService.getOrder(1, 3);
 
 	assert.equal(result.items[0].unitPrice, 5);
+});
+
+test('order creation rejects another user attempting to use someone else reservation', async () => {
+	const state = {
+		reservation: {
+			reservationId: 7,
+			userId: 3,
+			status: 'ACTIVE',
+			expiresAt: new Date(Date.now() + 60_000),
+			items: [{ productId: 11, quantity: 2 }],
+		},
+		ordersCreated: 0,
+		updateManyCalled: false,
+	};
+	const orderService = new OrderService(
+		{
+			$transaction: async (operation) => operation({
+				reservation: {
+					findUnique: async () => state.reservation,
+					updateMany: async () => {
+						state.updateManyCalled = true;
+						return { count: 0 };
+					},
+				},
+				order: {
+					create: async () => {
+						state.ordersCreated += 1;
+						return {};
+					},
+				},
+			}),
+		},
+		{ findByIds: async () => [] },
+		{ getItems: async () => new Map(), removeItem: async () => true },
+	);
+
+	await assert.rejects(orderService.createOrderFromReservation(99, 7), ReservationOwnershipError);
+	assert.equal(state.reservation.status, 'ACTIVE');
+	assert.equal(state.updateManyCalled, false);
+	assert.equal(state.ordersCreated, 0);
+});
+
+test('order lookup returns null when requested by a different user', async () => {
+	const orderService = new OrderService(
+		{
+			order: {
+				findUnique: async () => ({
+					orderId: 1,
+					userId: 3,
+					cost: '10.00',
+					shippingFee: '20.00',
+					orderStatus: 'PENDING',
+					orderPlacedAt: new Date(),
+					orderItems: [],
+				}),
+			},
+		},
+		{},
+		{},
+	);
+
+	assert.equal(await orderService.getOrder(1, 99), null);
 });

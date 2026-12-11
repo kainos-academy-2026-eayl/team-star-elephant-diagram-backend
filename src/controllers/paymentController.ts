@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import type { OrderService } from '../services/orderService';
 import type { TokenService } from '../services/tokenService';
-import { OrderError, ReservationNotFoundError } from '../services/orderService';
+import { OrderError, ReservationNotFoundError, ReservationOwnershipError } from '../services/orderService';
 
 export function createPaymentRouter(
 	orderService: OrderService,
@@ -53,6 +53,10 @@ export function createPaymentRouter(
 		} catch (error) {
 			if (error instanceof ReservationNotFoundError) {
 				res.status(404).json({ error: error.message });
+				return;
+			}
+			if (error instanceof ReservationOwnershipError) {
+				res.status(403).json({ error: 'Forbidden' });
 				return;
 			}
 			if (error instanceof OrderError) {

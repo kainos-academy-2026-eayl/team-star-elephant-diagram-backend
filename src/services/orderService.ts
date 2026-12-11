@@ -4,6 +4,7 @@ import type { BasketRepository } from '../repositories/basketRepository';
 
 export class OrderError extends Error {}
 export class ReservationNotFoundError extends Error {}
+export class ReservationOwnershipError extends OrderError {}
 
 export interface OrderItem {
 	productId: number;
@@ -44,7 +45,7 @@ export class OrderService {
 			}
 
 			if (reservation.userId !== userId) {
-				throw new OrderError('Reservation does not belong to this user');
+				throw new ReservationOwnershipError('Forbidden');
 			}
 
 			const now = new Date();

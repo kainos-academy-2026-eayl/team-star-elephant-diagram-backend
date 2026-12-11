@@ -50,6 +50,7 @@ export interface AppDependencies {
 	passwordResetDelivery?: PasswordResetDelivery;
 	startReservationExpirationJob?: boolean;
 	adminInventoryService?: InventoryService;
+	orderService?: OrderService;
 }
 
 export interface AppWithServices extends Express {
@@ -71,6 +72,7 @@ export function createApp({
 	passwordResetDelivery = createConsoleResetDelivery(),
 	startReservationExpirationJob = true,
 	adminInventoryService = new InventoryService(prisma),
+	orderService: providedOrderService,
 }: AppDependencies = {}): AppWithServices {
 	const app = express() as AppWithServices;
 	app.set('trust proxy', trustedProxyAddresses);
@@ -104,11 +106,11 @@ export function createApp({
 		productsRepository,
 		basketRepository,
 	);
-	const orderService = new OrderService(prisma, productsRepository, basketRepository);
+	const orderService = providedOrderService ?? new OrderService(prisma, productsRepository, basketRepository);
 
 	app.use(reservationCleanupMiddleware);
 	app.use(userController(userService, sessions, tokenService, authRateLimitOptions));
-	app.use(createReservationRouter(tokenService));
+	app.use(createReservationRouter(tokenService, adminService));
 	app.use('/products', createProductRouter(productService));
 	app.use('/basket', createBasketRouter(basketService, tokenService));
 	app.use('/checkout', createCheckoutRouter(reservationService, tokenService));
