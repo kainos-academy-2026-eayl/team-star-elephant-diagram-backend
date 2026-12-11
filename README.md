@@ -48,6 +48,19 @@ curl http://localhost:3001/
 
 The health check's `time` is the current UTC time in ISO 8601 format.
 
+## Payment request validation
+
+`POST /payment/complete-payment` requires a customer access token and a JSON
+body containing only `reservationId`, a numeric integer from 1 to 2,147,483,647.
+Numeric strings, out-of-range values and additional fields are rejected with
+HTTP 400 before the order service is called. Authentication is checked first.
+Validation responses use `error: "Invalid payment request"` and a `details`
+object containing message arrays for each invalid or unexpected field.
+
+Product IDs for `GET /products/:id` and
+`GET /products/:productId/available-quantity` must resolve to positive integers
+no larger than 2,147,483,647. Invalid IDs return HTTP 400 before database access.
+
 ## Docker
 
 ### CI vulnerability scanning
