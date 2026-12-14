@@ -72,7 +72,7 @@ export class ReservationController {
         res.status(404).json({ error: 'No active reservation to cancel' });
         return;
       }
-      res.json(await cancelReservation(reservation.reservationId));
+      res.json(await cancelReservation(reservation.reservationId, userId));
     } catch (error) {
       sendError(res, error, 'Error cancelling reservation');
     }

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { rateLimitMax } from '../middleware/authRateLimiter';
+import { BreachedPasswordError } from '../services/breachedPasswordService';
 import {
 	InvalidPasswordResetError,
 	PasswordResetUnavailableError,
@@ -53,7 +54,7 @@ export function passwordResetController(service: PasswordResetService): Router {
 			await service.reset(validation.data.token, validation.data.password);
 			res.json({ status: 'ok' });
 		} catch (error) {
-			if (error instanceof InvalidPasswordResetError) {
+			if (error instanceof InvalidPasswordResetError || error instanceof BreachedPasswordError) {
 				res.status(400).json({ error: error.message });
 				return;
 			}

@@ -40,10 +40,15 @@ async function returnReservedStock(tx: Tx, reservationId: number) {
  * Moves an ACTIVE reservation to EXPIRED/CANCELLED and returns its stock. The reservation row is kept as history.
  * The status check makes this safe to race with payment or another cleanup: stock is only ever returned once.
  */
-async function releaseReservation(tx: Tx, reservationId: number, status: ReleaseStatus, onlyIfExpired = false) {
+async function releaseReservation(tx: Tx, reservationId: number, status: ReleaseStatus, onlyIfExpired = false, userId?: number) {
   const now = new Date();
   const { count } = await tx.reservation.updateMany({
-    where: { reservationId, status: 'ACTIVE', ...(onlyIfExpired ? { expiresAt: { lte: now } } : {}) },
+    where: {
+      reservationId,
+      ...(userId === undefined ? {} : { userId }),
+      status: 'ACTIVE',
+      ...(onlyIfExpired ? { expiresAt: { lte: now } } : {}),
+    },
     data: { status, releasedAt: now },
   });
   if (count === 0) return false;
@@ -131,8 +136,8 @@ export async function createCheckoutReservation(userId: number, database: Prisma
 /**
  * Continue shopping: marks the reservation CANCELLED and returns its stock.
  */
-export async function cancelReservation(reservationId: number) {
-  const released = await prisma.$transaction((tx) => releaseReservation(tx, reservationId, 'CANCELLED'));
+export async function cancelReservation(reservationId: number, userId: number) {
+  const released = await prisma.$transaction((tx) => releaseReservation(tx, reservationId, 'CANCELLED', false, userId));
   if (!released) {
     throw new ReservationError(404, 'No active reservation to cancel');
   }

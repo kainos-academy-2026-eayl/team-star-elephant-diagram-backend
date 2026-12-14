@@ -3,6 +3,7 @@ import type { Options as RateLimitOptions } from 'express-rate-limit';
 import { z } from 'zod';
 import { createAuthRateLimiter } from '../middleware/authRateLimiter';
 import { DuplicateEmailError, type ShippingAddress } from '../repositories/userRepository';
+import { BreachedPasswordError } from '../services/breachedPasswordService';
 import { InvalidUserCredentialsError, type UserService } from '../services/userService';
 import type { AuthSessionService } from '../services/authSessionService';
 import type { TokenService } from '../services/tokenService';
@@ -22,7 +23,12 @@ export function userController(
     router.post('/register', createAuthRateLimiter(rateLimitOptions), async (req: Request, res: Response) => {
         const registerValidation = registerSchema.safeParse(req.body);
         if (!registerValidation.success) {
-            res.status(400).json({ error: 'Invalid registration details', details: z.flattenError(registerValidation.error).fieldErrors });
+            const { fieldErrors, formErrors } = z.flattenError(registerValidation.error);
+            res.status(400).json({
+                error: 'Invalid registration details',
+                details: fieldErrors,
+                ...(formErrors.length > 0 ? { formErrors } : {}),
+            });
             return;
         }
 
@@ -30,7 +36,7 @@ export function userController(
             await userService.register(registerValidation.data);
             res.status(201).json({ status: 'created' });
         } catch (error) {
-            if (error instanceof DuplicateEmailError) {
+            if (error instanceof DuplicateEmailError || error instanceof BreachedPasswordError) {
                 res.status(400).json({ error: error.message });
                 return;
             }
@@ -42,9 +48,11 @@ export function userController(
     router.post('/login', createAuthRateLimiter(rateLimitOptions), async (req: Request, res: Response) => {
         const loginValidation = loginSchema.safeParse(req.body);
         if (!loginValidation.success) {
+            const { fieldErrors, formErrors } = z.flattenError(loginValidation.error);
             res.status(400).json({
                 error: 'Invalid login details',
-                details: z.flattenError(loginValidation.error).fieldErrors,
+                details: fieldErrors,
+                ...(formErrors.length > 0 ? { formErrors } : {}),
             });
             return;
         }
