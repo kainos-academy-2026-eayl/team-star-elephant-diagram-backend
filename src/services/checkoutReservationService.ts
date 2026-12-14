@@ -1,4 +1,4 @@
-import type { ReservationRepository } from '../repositories/reservationRepository';
+import type { ReservationRecord, ReservationRepository } from '../repositories/reservationRepository';
 import type { InventoryRepository } from '../repositories/inventoryRepository';
 import type { ProductRepository } from '../repositories/productRepository';
 import type { BasketRepository } from '../repositories/basketRepository';
@@ -69,10 +69,12 @@ export class ReservationService {
 			}
 		}
 
-		return this.formatReservation(
-			await this.reservations.findByReservationId(reservationId),
-			await this.loadProducts([...basketItems.keys()]),
-		);
+		const created = await this.reservations.findByReservationId(reservationId);
+		if (!created) {
+			throw new ReservationError('Failed to create reservation');
+		}
+
+		return this.formatReservation(created, await this.loadProducts([...basketItems.keys()]));
 	}
 
 	async releaseReservation(reservationId: number): Promise<void> {
@@ -124,7 +126,7 @@ export class ReservationService {
 	}
 
 	private formatReservation(
-		reservationRecord: any,
+		reservationRecord: ReservationRecord,
 		productsMap: Map<
 			number,
 			{
