@@ -109,7 +109,7 @@ test('POST /login token verification fails with tampered token', async () => {
   const body = await response.json()
   const token = body.token
 
-  const tampered = token.slice(0, -10) + 'tampered00'
+  const tampered = `${token.slice(0, -10)}tampered00`
 
   await assert.rejects(
     async () => userService.verifyToken(tampered),
