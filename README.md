@@ -333,8 +333,15 @@ does not check database connectivity.
 The observability workbook grants the built-in **Workbook Contributor** role only
 to the Entra ID groups listed in `workbook_editor_group_object_ids`, scoped to
 that workbook. Set `TF_VAR_workbook_editor_group_object_ids` to a JSON array of
-group object IDs before planning. Review inherited Azure RBAC assignments too:
-broader roles such as Contributor or Owner can also edit the workbook.
+group object IDs before local plans. For CI, configure the repository variable
+`WORKBOOK_EDITOR_GROUP_OBJECT_IDS` with the same JSON array (for example,
+`["00000000-0000-0000-0000-000000000000"]`; use `[]` only when no editor groups
+are intended). The dev deployment, production plan, and PR plan jobs pass this
+value to Terraform and fail before planning if the variable is missing. The
+Terraform variable has no default, so local plans also require an explicit
+choice instead of silently removing configured role assignments.
+Review inherited Azure RBAC assignments too: broader roles such as Contributor
+or Owner can also edit the workbook.
 
 Subscription Administrative activity logs are sent to Log Analytics and a
 private storage container. The workbook displays successful and failed workbook

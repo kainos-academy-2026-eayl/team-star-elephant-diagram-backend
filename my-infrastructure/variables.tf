@@ -102,7 +102,6 @@ variable "frontend_env" {
 
 variable "workbook_editor_group_object_ids" {
   type        = set(string)
-  default     = []
   description = "Entra ID group object IDs allowed to edit the observability workbook."
 
   validation {
