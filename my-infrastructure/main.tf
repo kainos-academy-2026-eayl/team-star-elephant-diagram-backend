@@ -313,11 +313,23 @@ resource "azurerm_storage_account" "workbook_audit" {
   resource_group_name             = module.resource_group.name
   location                        = module.resource_group.location
   account_tier                    = "Standard"
-  account_replication_type        = "LRS"
+  account_replication_type        = "GRS"
   https_traffic_only_enabled      = true
   min_tls_version                 = "TLS1_2"
   allow_nested_items_to_be_public = false
+  shared_access_key_enabled       = true
   tags                            = local.common_tags
+
+  blob_properties {
+    delete_retention_policy {
+      days = 30
+    }
+  }
+
+  sas_policy {
+    expiration_period = "1.00:00:00"
+    expiration_action = "Log"
+  }
 }
 
 resource "azurerm_storage_container" "workbook_audit" {
@@ -331,6 +343,24 @@ resource "azurerm_storage_container_immutability_policy" "workbook_audit" {
   immutability_period_in_days           = local.audit_retention_days
   protected_append_writes_enabled       = true
   locked                                = true
+}
+
+resource "azurerm_monitor_diagnostic_setting" "workbook_audit_storage" {
+  for_each = toset(["blob", "queue"])
+
+  name                       = "workbook-audit-${each.key}-${local.environment}"
+  target_resource_id         = "${azurerm_storage_account.workbook_audit.id}/${each.key}Services/default"
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.monitoring.id
+
+  enabled_log {
+    category = "StorageRead"
+  }
+  enabled_log {
+    category = "StorageWrite"
+  }
+  enabled_log {
+    category = "StorageDelete"
+  }
 }
 
 resource "random_uuid" "observability_workbook" {}

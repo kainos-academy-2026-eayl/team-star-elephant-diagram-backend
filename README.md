@@ -351,6 +351,10 @@ days under a locked immutability policy. Locking is irreversible, prevents
 early log deletion, and also prevents deleting the container or its storage
 account while the policy is in effect.
 
+The audit storage account uses geo-replication and 30-day blob soft delete.
+It logs use of SAS tokens that exceed the one-day expiration policy. Blob and
+queue read, write, and delete events are sent to the Log Analytics workspace.
+
 ## Azure deployment: Stage 1 - Key Vault
 
 [Terraform](my-infrastructure/main.tf) creates an empty Standard Key Vault in
