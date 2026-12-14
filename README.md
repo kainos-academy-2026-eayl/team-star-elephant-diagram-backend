@@ -69,6 +69,13 @@ Product IDs for `GET /products/:id` and
 `GET /products/:productId/available-quantity` must resolve to positive integers
 no larger than 2,147,483,647. Invalid IDs return HTTP 400 before database access.
 
+## Dashboard request validation
+
+`GET /admin/dashboards/:key` accepts only dashboard keys defined by the role
+mapping: `super-admin`, `admin`, `inventory`, `finance` and `customer-service`.
+Unknown keys return HTTP 400 with `details.key`, including for SuperAdmin.
+Authentication and role checks run first, preserving HTTP 401/403 responses.
+
 ## Basket request validation
 
 Customer basket additions accept only `productId` and optional `quantity`
