@@ -366,7 +366,7 @@ resource "azurerm_role_assignment" "workbook_editor" {
 }
 
 resource "azurerm_monitor_diagnostic_setting" "workbook_audit" {
-  name                       = "workbook-audit"
+  name                       = "workbook-audit-${local.environment}"
   target_resource_id         = "/subscriptions/${data.azurerm_client_config.current.subscription_id}"
   log_analytics_workspace_id = azurerm_log_analytics_workspace.monitoring.id
   storage_account_id         = azurerm_storage_account.workbook_audit.id
