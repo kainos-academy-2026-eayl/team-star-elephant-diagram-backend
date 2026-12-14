@@ -54,6 +54,18 @@ output "app_identity_principal_id" {
   value = azurerm_user_assigned_identity.app.principal_id
 }
 
+output "frontend_identity_name" {
+  value = azurerm_user_assigned_identity.frontend.name
+}
+
+output "frontend_identity_id" {
+  value = azurerm_user_assigned_identity.frontend.id
+}
+
+output "frontend_identity_principal_id" {
+  value = azurerm_user_assigned_identity.frontend.principal_id
+}
+
 output "container_app_environment_name" {
   value = azurerm_container_app_environment.app.name
 }

@@ -1,6 +1,16 @@
 locals {
   environment = var.environment
 
+  backend_key_vault_secrets = toset([
+    "jwt-secret",
+    "admin-access-token-secret",
+    "admin-refresh-token-secret",
+    "database-url",
+    "postgres-password",
+    "admin-seed-password",
+    "customer-seed-password",
+  ])
+
   common_tags = {
     environment = local.environment
     project     = "team-star-elephant"
@@ -71,6 +81,31 @@ resource "azurerm_user_assigned_identity" "app" {
   tags                = local.common_tags
 }
 
+resource "azurerm_user_assigned_identity" "frontend" {
+  name                = "id-sed-frontend-${local.environment}-${random_integer.suffix.result}"
+  resource_group_name = module.resource_group.name
+  location            = module.resource_group.location
+  tags                = local.common_tags
+}
+
+resource "azurerm_role_assignment" "backend_key_vault_secrets_user" {
+  for_each = local.backend_key_vault_secrets
+
+  scope                            = "${azurerm_key_vault.app.id}/secrets/${each.key}"
+  role_definition_name             = "Key Vault Secrets User"
+  principal_id                     = azurerm_user_assigned_identity.app.principal_id
+  principal_type                   = "ServicePrincipal"
+  skip_service_principal_aad_check = true
+}
+
+resource "azurerm_role_assignment" "frontend_acr_pull" {
+  scope                            = azurerm_container_registry.practice_acr.id
+  role_definition_name             = "AcrPull"
+  principal_id                     = azurerm_user_assigned_identity.frontend.principal_id
+  principal_type                   = "ServicePrincipal"
+  skip_service_principal_aad_check = true
+}
+
 resource "azurerm_container_app_environment" "app" {
   name                       = "cae-sed-${local.environment}-${random_integer.suffix.result}"
   location                   = module.resource_group.location
@@ -117,6 +152,8 @@ resource "azurerm_container_app" "backend" {
       percentage      = 100
     }
   }
+
+  depends_on = [azurerm_role_assignment.backend_key_vault_secrets_user]
 
   template {
 
@@ -248,12 +285,12 @@ resource "azurerm_container_app" "frontend" {
 
   identity {
     type         = "UserAssigned"
-    identity_ids = [azurerm_user_assigned_identity.app.id]
+    identity_ids = [azurerm_user_assigned_identity.frontend.id]
   }
 
   registry {
     server   = azurerm_container_registry.practice_acr.login_server
-    identity = azurerm_user_assigned_identity.app.id
+    identity = azurerm_user_assigned_identity.frontend.id
   }
 
   ingress {
@@ -292,6 +329,8 @@ resource "azurerm_container_app" "frontend" {
       }
     }
   }
+
+  depends_on = [azurerm_role_assignment.frontend_acr_pull]
 }
 
 
