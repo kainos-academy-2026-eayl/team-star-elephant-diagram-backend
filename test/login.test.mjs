@@ -54,6 +54,7 @@ const login = (credentials) =>
   })
 
 test('POST /login rejects unexpected fields before looking up credentials', async (t) => {
+  await register(validBody)
   const lookup = t.mock.method(inMemoryUserRepository, 'findByEmail')
   const response = await login({
     email: validBody.email,
@@ -61,6 +62,7 @@ test('POST /login rejects unexpected fields before looking up credentials', asyn
     role: 'Admin',
     userId: 99,
   })
+
   assert.equal(response.status, 400)
   const body = await response.json()
   assert.equal(body.error, 'Invalid login details')

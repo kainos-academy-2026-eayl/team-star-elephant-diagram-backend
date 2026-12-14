@@ -147,6 +147,7 @@ test('POST /admin/login rejects unexpected fields before looking up credentials'
     role: 'SuperAdmin',
     adminId: 99,
   })
+
   assert.equal(response.status, 400)
   const body = await response.json()
   assert.equal(body.error, 'Invalid login details')
