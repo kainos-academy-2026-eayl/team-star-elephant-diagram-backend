@@ -48,6 +48,25 @@ curl http://localhost:3001/
 
 The health check's `time` is the current UTC time in ISO 8601 format.
 
+## Login, registration and shipping-address validation
+
+`POST /login` and `POST /admin/login` accept only `email` and `password`.
+`POST /register` accepts only `forename`, `surname`, `email` and `password`.
+Unexpected fields return HTTP 400 before credential lookup or account creation.
+Existing email/name normalisation and password length limits are unchanged.
+The frontend already excludes form-only fields such as `confirmPassword` and
+`returnTo` from these API requests.
+
+`PUT /profile/shipping-address` requires customer authentication and accepts only
+`addressLine1`, optional `addressLine2`, `city` and `postcode`. Values are trimmed;
+required fields cannot be blank. Address lines are limited to 100 characters,
+city to 50 and postcode to 20. Invalid requests return HTTP 400 before updating
+the address.
+
+For these endpoints, invalid known fields are reported in `details`, and
+unexpected fields or invalid body shapes are reported in `formErrors`.
+Shipping-address authentication is checked before schema validation.
+
 ## Payment request validation
 
 `POST /login` and `POST /admin/login` accept only `email` and `password`.

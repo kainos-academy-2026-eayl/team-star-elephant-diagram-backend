@@ -133,6 +133,30 @@ test('POST /register accepts passwords longer than 72 bytes', async () => {
   assert.ok(await argon2.verify(users.get('ada@example.com').passwordHash, 'x'.repeat(100)))
 })
 
+test('POST /register rejects unexpected fields before creating an account', async (t) => {
+  const create = t.mock.method(inMemoryUserRepository, 'create')
+  const response = await register({ ...validBody, role: 'SuperAdmin', userId: 99 })
+  assert.equal(response.status, 400)
+  const body = await response.json()
+  assert.equal(body.error, 'Invalid registration details')
+  assert.deepEqual(body.details, {})
+  assert.match(body.formErrors.join(' '), /role/)
+  assert.match(body.formErrors.join(' '), /userId/)
+  assert.equal(create.mock.callCount(), 0)
+  assert.equal(users.size, 0)
+})
+
+test('POST /register reports invalid known fields alongside unexpected fields', async () => {
+  const response = await register({ ...validBody, password: 'short', role: 'Admin' })
+  assert.equal(response.status, 400)
+  const body = await response.json()
+  assert.equal(body.error, 'Invalid registration details')
+  assert.deepEqual(Object.keys(body.details), ['password'])
+  assert.ok(body.details.password.length > 0)
+  assert.match(body.formErrors.join(' '), /role/)
+  assert.equal(users.size, 0)
+})
+
 test('POST /register returns 400 and creates no duplicate for an already registered email', async () => {
   assert.equal((await register(validBody)).status, 201)
   const response = await register({ ...validBody, email: 'ADA@example.com', password: 'another-pass' })

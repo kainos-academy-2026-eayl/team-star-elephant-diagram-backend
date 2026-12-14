@@ -128,12 +128,7 @@ export function adminController(
 		const loginValidation = loginSchema.safeParse(req.body);
 
 		if (!loginValidation.success) {
-			const { fieldErrors, formErrors } = z.flattenError(loginValidation.error);
-			res.status(400).json({
-				error: 'Invalid login details',
-				details: fieldErrors,
-				...(formErrors.length > 0 ? { formErrors } : {}),
-			});
+			invalid(res, 'Invalid login details', loginValidation.error);
 			return;
 		}
 
