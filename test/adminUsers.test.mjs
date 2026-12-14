@@ -414,6 +414,24 @@ test('GET /admin/users rejects invalid query parameters', async () => {
 	}
 });
 
+test('admin user and order searches reject unexpected query fields before listing records', async (t) => {
+	const usersList = t.mock.method(userRepository, 'list');
+	const ordersList = t.mock.method(adminRepository, 'listOrders');
+	for (const [path, message] of [
+		['/admin/users?search=ada&role=SuperAdmin', 'Invalid user search'],
+		['/admin/orders?status=pending&role=SuperAdmin', 'Invalid order search'],
+	]) {
+		const response = await get(path);
+		assert.equal(response.status, 400);
+		const body = await response.json();
+		assert.equal(body.error, message);
+		assert.deepEqual(body.details, {});
+		assert.ok(body.formErrors.some((error) => error.includes('role')));
+	}
+	assert.equal(usersList.mock.callCount(), 0);
+	assert.equal(ordersList.mock.callCount(), 0);
+});
+
 test('GET /admin/users/:id returns customer details, recent orders and an empty basket', async () => {
 	const response = await get('/admin/users/1');
 	assert.equal(response.status, 200);
@@ -945,6 +963,29 @@ test('POST /admin/orders/:id/status validates status input and missing orders', 
 	assert.equal((await postJson('/admin/orders/10/status', null)).status, 400);
 });
 
+test('admin order updates reject unexpected fields and injection strings before order operations', async (t) => {
+	const lookup = t.mock.method(adminRepository, 'findOrderById');
+	const update = t.mock.method(adminRepository, 'updateOrderStatus');
+	const before = structuredClone(adminOrders.get(10));
+
+	const extraField = await postJson('/admin/orders/10/status', { status: 'processing', cost: 0 });
+	assert.equal(extraField.status, 400);
+	const extraBody = await extraField.json();
+	assert.equal(extraBody.error, 'Invalid order status');
+	assert.deepEqual(extraBody.details, {});
+	assert.ok(extraBody.formErrors.some((error) => error.includes('cost')));
+
+	const injection = await postJson('/admin/orders/10/status', { status: "PROCESSING'; DROP TABLE Product;--" });
+	assert.equal(injection.status, 400);
+	const injectionBody = await injection.json();
+	assert.equal(injectionBody.error, 'Invalid order status');
+	assert.ok(injectionBody.details.status.length > 0);
+
+	assert.equal(lookup.mock.callCount(), 0);
+	assert.equal(update.mock.callCount(), 0);
+	assert.deepEqual(adminOrders.get(10), before);
+});
+
 test('POST /admin/orders/:id/status applies every allowed fulfilment transition', async () => {
 	const transitions = [
 		['PENDING', 'PROCESSING'],
@@ -1046,6 +1087,21 @@ test('POST /admin/products creates products for SuperAdmin and InventoryManager'
 			modifiedAt: products.get(index + 3).modifiedAt,
 		});
 	}
+});
+
+test('admin product creation rejects unexpected fields alongside invalid known fields', async () => {
+	for (const [price, invalidPrice] of [[12.34, false], [0, true]]) {
+		const response = await postProduct({ ...validProduct, price, productId: 99, createdBy: 99 });
+		assert.equal(response.status, 400);
+		const body = await response.json();
+		assert.equal(body.error, 'Invalid product');
+		assert.deepEqual(Object.keys(body.details), invalidPrice ? ['price'] : []);
+		if (invalidPrice) assert.ok(body.details.price.length > 0);
+		assert.ok(body.formErrors.some((error) => error.includes('productId')));
+		assert.ok(body.formErrors.some((error) => error.includes('createdBy')));
+	}
+	assert.deepEqual(productCreateCalls, []);
+	assert.equal(products.size, 2);
 });
 
 test('POST /admin/products rejects unauthorized requests without creating products', async () => {

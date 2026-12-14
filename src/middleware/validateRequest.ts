@@ -1,5 +1,5 @@
 import type { RequestHandler } from 'express';
-import { z } from 'zod';
+import type { z } from 'zod';
 
 interface RequestSchemas {
 	params?: z.ZodType;

@@ -135,7 +135,7 @@ export function userController(
                 city: validatedData.city,
                 postcode: validatedData.postcode,
             };
-            if (validatedData.addressLine2) {
+            if (validatedData.addressLine2 !== undefined) {
                 address.addressLine2 = validatedData.addressLine2;
             }
             const updatedUser = await userService.updateShippingAddress(payload.userId, address);

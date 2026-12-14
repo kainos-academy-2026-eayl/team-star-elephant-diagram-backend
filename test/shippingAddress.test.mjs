@@ -67,6 +67,16 @@ test('shipping address trims fields before calling the service', async () => {
   ])
 })
 
+test('shipping address forwards a blank optional line so a previous value can be cleared', async () => {
+  for (const addressLine2 of ['', '   ']) {
+    assert.equal((await updateAddress({ ...address, addressLine2 })).status, 200)
+  }
+  assert.deepEqual(addressCalls, [
+    { userId: 7, address: { ...address, addressLine2: '' } },
+    { userId: 7, address: { ...address, addressLine2: '' } },
+  ])
+})
+
 test('shipping address accepts fields exactly at their length limits', async () => {
   const input = {
     addressLine1: 'x'.repeat(100),
@@ -74,8 +84,7 @@ test('shipping address accepts fields exactly at their length limits', async () 
     city: 'x'.repeat(50),
     postcode: 'x'.repeat(20),
   }
-  const response = await updateAddress(input)
-  assert.equal(response.status, 200)
+  assert.equal((await updateAddress(input)).status, 200)
   assert.deepEqual(addressCalls, [{ userId: 7, address: input }])
 })
 
@@ -96,7 +105,7 @@ test('shipping address rejects missing, blank, incorrectly typed and oversized f
   assert.deepEqual(addressCalls, [])
 })
 
-test('shipping address rejects extra fields and non-object bodies with explicit errors', async () => {
+test('shipping address rejects unexpected fields and non-object bodies before updating', async () => {
   for (const input of [{ ...address, userId: 99 }, []]) {
     const response = await updateAddress(input)
     assert.equal(response.status, 400)

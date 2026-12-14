@@ -269,7 +269,7 @@ test('POST /payment/complete-payment allows the reservation owner to complete pa
 
 // ---- Profile IDOR -----------------------------------------------------------
 
-test('profile read and shipping-address update ignore forged userId parameters and stay scoped to caller', async () => {
+test('profile read ignores forged userId query parameters and stays scoped to caller', async () => {
 	const bobToken = await customerToken(2, 'bob@example.com');
 
 	const getRes = await fetch(`${baseUrl}/profile?userId=1`, {
@@ -279,8 +279,12 @@ test('profile read and shipping-address update ignore forged userId parameters a
 	const profile = await getRes.json();
 	assert.equal(profile.user.userId, 2);
 	assert.equal(profile.user.email, 'bob@example.com');
+});
 
-	const forgedPutRes = await fetch(`${baseUrl}/profile/shipping-address`, {
+test('shipping-address update rejects forged body userId without changing either customer', async () => {
+	const bobToken = await customerToken(2, 'bob@example.com');
+	const usersBefore = structuredClone(state.users);
+	const putRes = await fetch(`${baseUrl}/profile/shipping-address`, {
 		method: 'PUT',
 		headers: { 'content-type': 'application/json', authorization: `Bearer ${bobToken}` },
 		body: JSON.stringify({
@@ -290,22 +294,31 @@ test('profile read and shipping-address update ignore forged userId parameters a
 			postcode: 'T12 9ZZ',
 		}),
 	});
-	assert.equal(forgedPutRes.status, 400);
-	assert.equal(state.users.get(1).addressLine1, '1 Alice Way');
-	assert.notEqual(state.users.get(2).addressLine1, '99 Hijack Lane');
+	assert.equal(putRes.status, 400);
+	const body = await putRes.json();
+	assert.equal(body.error, 'Invalid address details');
+	assert.deepEqual(body.details, {});
+	assert.ok(body.formErrors.some((message) => message.includes('userId')));
+	assert.deepEqual(state.users, usersBefore);
+});
 
-	const putRes = await fetch(`${baseUrl}/profile/shipping-address`, {
+test('shipping-address update uses the authenticated customer despite a forged query userId', async () => {
+	const bobToken = await customerToken(2, 'bob@example.com');
+	const aliceBefore = structuredClone(state.users.get(1));
+	const putRes = await fetch(`${baseUrl}/profile/shipping-address?userId=1`, {
 		method: 'PUT',
 		headers: { 'content-type': 'application/json', authorization: `Bearer ${bobToken}` },
 		body: JSON.stringify({
-			addressLine1: '99 Hijack Lane',
+			addressLine1: '99 Bob Lane',
 			city: 'Cork',
 			postcode: 'T12 9ZZ',
 		}),
 	});
 	assert.equal(putRes.status, 200);
-	assert.equal(state.users.get(1).addressLine1, '1 Alice Way');
-	assert.equal(state.users.get(2).addressLine1, '99 Hijack Lane');
+	assert.deepEqual(state.users.get(1), aliceBefore);
+	assert.equal(state.users.get(2).addressLine1, '99 Bob Lane');
+	assert.equal(state.users.get(2).city, 'Cork');
+	assert.equal(state.users.get(2).postcode, 'T12 9ZZ');
 });
 
 // ---- Basket IDOR ------------------------------------------------------------

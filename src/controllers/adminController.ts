@@ -34,14 +34,14 @@ const userIdSchema = z
 	.transform(Number)
 	.pipe(z.number().max(2_147_483_647));
 
-const dashboardParamsSchema = z.object({
-	key: z.enum(Object.values(DASHBOARD_BY_ROLE)),
-});
-
 const userListQuerySchema = z.object({
 	search: z.string().trim().max(100).optional(),
 	page: z.coerce.number().int().positive().max(100_000).optional(),
-});
+}).strict();
+
+const dashboardParamsSchema = z.object({
+	key: z.enum(Object.values(DASHBOARD_BY_ROLE)),
+}).strict();
 
 // Accepts `search` (consistent with /admin/users) or `q` (the frontend's form field name).
 const basketListQuerySchema = z
@@ -81,13 +81,23 @@ const orderListQuerySchema = z
 		status: z.union([z.literal(''), orderStatusSchema]).optional(),
 		page: z.coerce.number().int().positive().max(100_000).optional(),
 	})
+	.strict()
 	.transform(({ search, q, status, page }) => ({
 		search: search || q || undefined,
 		status: status || undefined,
 		page,
 	}));
 
-const orderStatusUpdateSchema = z.object({ status: orderStatusSchema });
+const orderStatusUpdateSchema = z.object({ status: orderStatusSchema }).strict();
+
+function invalid(res: Response, message: string, error: z.ZodError): void {
+	const { fieldErrors, formErrors } = z.flattenError(error);
+	res.status(400).json({
+		error: message,
+		details: fieldErrors,
+		...(formErrors.length > 0 ? { formErrors } : {}),
+	});
+}
 
 export function adminController(
 	adminService: AdminUserService,
@@ -128,12 +138,7 @@ export function adminController(
 		const loginValidation = loginSchema.safeParse(req.body);
 
 		if (!loginValidation.success) {
-			const { fieldErrors, formErrors } = z.flattenError(loginValidation.error);
-			res.status(400).json({
-				error: 'Invalid login details',
-				details: fieldErrors,
-				...(formErrors.length > 0 ? { formErrors } : {}),
-			});
+			invalid(res, 'Invalid login details', loginValidation.error);
 			return;
 		}
 
@@ -213,10 +218,7 @@ export function adminController(
 				}
 				const params = dashboardParamsSchema.safeParse(req.params);
 				if (!params.success) {
-					res.status(400).json({
-						error: 'Invalid dashboard',
-						details: z.flattenError(params.error).fieldErrors,
-					});
+					invalid(res, 'Invalid dashboard', params.error);
 					return;
 				}
 				res.set('Cache-Control', 'no-store').json({
@@ -236,10 +238,7 @@ export function adminController(
 		async (req: Request, res: Response) => {
 			const query = userListQuerySchema.safeParse(req.query);
 			if (!query.success) {
-				res.status(400).json({
-					error: 'Invalid user search',
-					details: z.flattenError(query.error).fieldErrors,
-				});
+				invalid(res, 'Invalid user search', query.error);
 				return;
 			}
 			try {
@@ -365,15 +364,6 @@ export function adminController(
 		}
 		console.error(`Admin basket ${action} failed`, error);
 		res.status(500).json({ error: 'Internal server error' });
-	};
-
-	const invalid = (res: Response, message: string, error: z.ZodError): void => {
-		const { fieldErrors, formErrors } = z.flattenError(error);
-		res.status(400).json({
-			error: message,
-			details: fieldErrors,
-			...(formErrors.length > 0 ? { formErrors } : {}),
-		});
 	};
 
 	router.post(
@@ -503,10 +493,7 @@ export function adminController(
 		async (req: Request, res: Response) => {
 			const query = orderListQuerySchema.safeParse(req.query);
 			if (!query.success) {
-				res.status(400).json({
-					error: 'Invalid order search',
-					details: z.flattenError(query.error).fieldErrors,
-				});
+				invalid(res, 'Invalid order search', query.error);
 				return;
 			}
 			try {
@@ -548,10 +535,7 @@ export function adminController(
 			}
 			const input = orderStatusUpdateSchema.safeParse(req.body ?? {});
 			if (!input.success) {
-				res.status(400).json({
-					error: 'Invalid order status',
-					details: z.flattenError(input.error).fieldErrors,
-				});
+				invalid(res, 'Invalid order status', input.error);
 				return;
 			}
 			try {
@@ -581,10 +565,7 @@ export function adminController(
 		async (req: Request, res: Response) => {
 			const input = createProductSchema.safeParse(req.body);
 			if (!input.success) {
-				res.status(400).json({
-					error: 'Invalid product',
-					details: z.flattenError(input.error).fieldErrors,
-				});
+				invalid(res, 'Invalid product', input.error);
 				return;
 			}
 			try {
