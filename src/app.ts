@@ -96,7 +96,7 @@ export function createApp({
 
 	app.use(createRequestRateLimiter({
 		...requestRateLimitOptions,
-		skip: (request) => request.path === '/health',
+		skip: (request) => /^\/health\/?$/i.test(request.path),
 	}));
 	app.use(express.json({ limit: '100kb' }));
 	app.use(cookieParser());
