@@ -34,6 +34,10 @@ const userIdSchema = z
 	.transform(Number)
 	.pipe(z.number().max(2_147_483_647));
 
+const dashboardParamsSchema = z.object({
+	key: z.enum(Object.values(DASHBOARD_BY_ROLE)),
+});
+
 const userListQuerySchema = z.object({
 	search: z.string().trim().max(100).optional(),
 	page: z.coerce.number().int().positive().max(100_000).optional(),
@@ -207,8 +211,16 @@ export function adminController(
 					res.status(403).json({ error: 'Forbidden' });
 					return;
 				}
+				const params = dashboardParamsSchema.safeParse(req.params);
+				if (!params.success) {
+					res.status(400).json({
+						error: 'Invalid dashboard',
+						details: z.flattenError(params.error).fieldErrors,
+					});
+					return;
+				}
 				res.set('Cache-Control', 'no-store').json({
-					dashboard: req.params.key,
+					dashboard: params.data.key,
 					role: admin.role,
 				});
 			} catch (error) {

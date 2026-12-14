@@ -121,6 +121,27 @@ test('GET /admin/dashboards/:key uses the current admin account and role', async
   }
 })
 
+test('dashboard validation allows defined keys and rejects unknown keys even for SuperAdmin', async () => {
+  const superAdmin = await tokenFor('superadmin@example.com')
+  for (const key of ['super-admin', 'admin', 'inventory', 'finance', 'customer-service']) {
+    const response = await get(`/admin/dashboards/${key}`, superAdmin)
+    assert.equal(response.status, 200, key)
+    assert.deepEqual(await response.json(), { dashboard: key, role: 'SuperAdmin' })
+  }
+  for (const key of ['not-a-dashboard', '1; DROP TABLE Product;--']) {
+    const path = `/admin/dashboards/${encodeURIComponent(key)}`
+    const response = await get(path, superAdmin)
+    assert.equal(response.status, 400, key)
+    const body = await response.json()
+    assert.equal(body.error, 'Invalid dashboard')
+    assert.deepEqual(Object.keys(body.details), ['key'])
+    assert.ok(body.details.key.length > 0)
+    assert.equal((await get(path)).status, 401)
+  }
+  const inventory = await tokenFor('inventorymanager@example.com')
+  assert.equal((await get('/admin/dashboards/not-a-dashboard', inventory)).status, 403)
+})
+
 test('POST /admin/login rejects wrong password, unknown email and placeholder hash', async () => {
   for (const body of [
     { email: 'admin@example.com', password: 'wrong' },
