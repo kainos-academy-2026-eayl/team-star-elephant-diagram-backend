@@ -21,10 +21,14 @@ function positiveIntegerEnv(name: string, fallback: number): number {
 }
 
 export function createRequestRateLimiter(overrides: Partial<Options> = {}) {
+	const windowMs = positiveIntegerEnv('REQUEST_RATE_LIMIT_WINDOW_MS', REQUEST_RATE_LIMIT_OPTIONS.windowMs);
+	if (overrides.store === undefined && (overrides.windowMs ?? windowMs) > 2_147_483_647) {
+		throw new Error('REQUEST_RATE_LIMIT_WINDOW_MS must not exceed 2147483647 with the default memory store');
+	}
 	return rateLimit({
 		...REQUEST_RATE_LIMIT_OPTIONS,
 		limit: rateLimitMax(positiveIntegerEnv('REQUEST_RATE_LIMIT_MAX', REQUEST_RATE_LIMIT_OPTIONS.limit)),
-		windowMs: positiveIntegerEnv('REQUEST_RATE_LIMIT_WINDOW_MS', REQUEST_RATE_LIMIT_OPTIONS.windowMs),
+		windowMs,
 		...overrides,
 	});
 }
