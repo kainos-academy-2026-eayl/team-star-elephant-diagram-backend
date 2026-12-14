@@ -203,3 +203,27 @@ test('untrusted forwarding headers do not change the auth rate-limit key', async
     await new Promise((resolve) => proxyServer.close(resolve))
   }
 })
+
+test('POST /auth/refresh is rate-limited with 429 once the limit is exceeded', async () => {
+  const refreshServer = createApp({
+    userRepository: emptyUserRepository,
+    adminRepository: emptyAdminRepository,
+    refreshSessionRepository: memoryRefreshSessions(),
+    authRateLimitOptions: { limit: 1 },
+    startReservationExpirationJob: false,
+  }).listen(0, '127.0.0.1')
+  await once(refreshServer, 'listening')
+  const refreshBaseUrl = `http://127.0.0.1:${refreshServer.address().port}`
+
+  try {
+    const first = await fetch(`${refreshBaseUrl}/auth/refresh`, { method: 'POST' })
+    assert.equal(first.status, 401)
+    assert.equal(first.headers.get('ratelimit-limit'), '1')
+
+    const second = await fetch(`${refreshBaseUrl}/auth/refresh`, { method: 'POST' })
+    assert.equal(second.status, 429)
+    assert.deepEqual(await second.json(), { error: 'Too many requests, please try again later' })
+  } finally {
+    await new Promise((resolve) => refreshServer.close(resolve))
+  }
+})

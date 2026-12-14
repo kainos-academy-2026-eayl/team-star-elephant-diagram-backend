@@ -2,6 +2,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import argon2 from 'argon2';
 import type { PasswordResetRepository } from '../repositories/passwordResetRepository';
 import type { UserRepository } from '../repositories/userRepository';
+import {
+	BreachedPasswordError,
+	createBreachedPasswordChecker,
+	type BreachedPasswordChecker,
+} from './breachedPasswordService';
 import { ARGON2_OPTIONS } from './userService';
 
 export const PASSWORD_RESET_TTL_MS = 15 * 60 * 1000;
@@ -50,6 +55,7 @@ export class PasswordResetService {
 		private readonly users: UserRepository,
 		private readonly resets: PasswordResetRepository,
 		private readonly deliver: PasswordResetDelivery | undefined,
+		private readonly isPasswordBreached: BreachedPasswordChecker = createBreachedPasswordChecker(),
 	) {}
 
 	async request(email: string): Promise<void> {
@@ -66,6 +72,9 @@ export class PasswordResetService {
 		const record = await this.resets.findByHash(tokenHash);
 		if (!record?.passwordResetExpiresAt || record.passwordResetExpiresAt.getTime() <= Date.now()) {
 			throw new InvalidPasswordResetError();
+		}
+		if (await this.isPasswordBreached(password)) {
+			throw new BreachedPasswordError();
 		}
 		const passwordHash = await argon2.hash(password, ARGON2_OPTIONS);
 		if (!await this.resets.consume(tokenHash, passwordHash, new Date())) {

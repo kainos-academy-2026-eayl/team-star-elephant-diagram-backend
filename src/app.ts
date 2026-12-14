@@ -28,6 +28,10 @@ import { AuthSessionService } from './services/authSessionService';
 import { prismaRefreshSessionRepository, type RefreshSessionRepository } from './repositories/refreshSessionRepository';
 import { prismaPasswordResetRepository, type PasswordResetRepository } from './repositories/passwordResetRepository';
 import { createConsoleResetDelivery, PasswordResetService, type PasswordResetDelivery } from './services/passwordResetService';
+import {
+	createBreachedPasswordChecker,
+	type BreachedPasswordChecker,
+} from './services/breachedPasswordService';
 import { passwordResetController } from './controllers/passwordResetController';
 import { createReservationRouter } from './controllers/reservationRouter';
 import { reservationCleanupMiddleware } from './middleware/reservationCleanup';
@@ -49,8 +53,10 @@ export interface AppDependencies {
 	trustedProxyAddresses?: string[];
 	passwordResetRepository?: PasswordResetRepository;
 	passwordResetDelivery?: PasswordResetDelivery;
+	breachedPasswordChecker?: BreachedPasswordChecker;
 	startReservationExpirationJob?: boolean;
 	adminInventoryService?: InventoryService;
+	orderService?: OrderService;
 }
 
 export interface AppWithServices extends Express {
@@ -70,8 +76,10 @@ export function createApp({
 	trustedProxyAddresses = process.env.TRUSTED_PROXY_IPS?.split(',').map((address) => address.trim()).filter(Boolean) ?? [],
 	passwordResetRepository = prismaPasswordResetRepository,
 	passwordResetDelivery = createConsoleResetDelivery(),
+	breachedPasswordChecker = createBreachedPasswordChecker(),
 	startReservationExpirationJob = true,
 	adminInventoryService = new InventoryService(prisma),
+	orderService: providedOrderService,
 }: AppDependencies = {}): AppWithServices {
 	const app = express() as AppWithServices;
 	app.set('trust proxy', trustedProxyAddresses);
@@ -93,7 +101,7 @@ export function createApp({
 	app.get('/health', (_req: Request, res: Response) => {
 		res.json({ status: 'UP', time: new Date().toISOString() });
 	});
-	const userService = new UserService(userRepository);
+	const userService = new UserService(userRepository, breachedPasswordChecker);
 	const basketService = new BasketService(productsRepository, basketRepository);
 	const adminService = new AdminUserService(adminRepository, userRepository, basketService);
 	const sessions = new AuthSessionService(tokenService, refreshSessionRepository);
@@ -105,19 +113,19 @@ export function createApp({
 		productsRepository,
 		basketRepository,
 	);
-	const orderService = new OrderService(prisma, productsRepository, basketRepository);
+	const orderService = providedOrderService ?? new OrderService(prisma, productsRepository, basketRepository);
 
 	app.use(reservationCleanupMiddleware);
 	app.use(userController(userService, sessions, tokenService, authRateLimitOptions));
-	app.use(createReservationRouter(tokenService));
+	app.use(createReservationRouter(tokenService, adminService));
 	app.use('/products', createProductRouter(productService));
 	app.use('/basket', createBasketRouter(basketService, tokenService));
 	app.use('/checkout', createCheckoutRouter(reservationService, tokenService));
 	app.use('/payment', createPaymentRouter(orderService, tokenService));
 	app.use(adminController(adminService, tokenService, sessions, productService, authRateLimitOptions));
 	app.use('/api/admin/inventory', createInventoryRouter(adminInventoryService, adminService, tokenService));
-	app.use(authController(sessions, adminService, userService));
-	app.use(passwordResetController(new PasswordResetService(userRepository, passwordResetRepository, passwordResetDelivery)));
+	app.use(authController(sessions, adminService, userService, authRateLimitOptions));
+	app.use(passwordResetController(new PasswordResetService(userRepository, passwordResetRepository, passwordResetDelivery, breachedPasswordChecker)));
 
 	// Start reservation expiration job
 	if (startReservationExpirationJob) {

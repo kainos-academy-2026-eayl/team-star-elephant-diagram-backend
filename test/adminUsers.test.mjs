@@ -714,6 +714,42 @@ test('GET /admin/baskets/:id returns basket, customer and priced items', async (
 
 const sendJson = (method, path, body, token = adminToken) => requestWithUniqueIp(method, path, token, body);
 
+test('admin basket requests reject unexpected fields before basket or customer lookup', async (t) => {
+	const lookup = t.mock.method(basketRepository, 'findByBasketId');
+	const customerLookup = t.mock.method(userRepository, 'findByEmail');
+	const list = t.mock.method(basketRepository, 'list');
+	for (const [method, path, input, field] of [
+		['POST', '/admin/baskets', { email: 'ada@example.com', userId: 99 }, 'userId'],
+		['POST', '/admin/baskets/123/items', { productId: 1, quantity: 1, unitPrice: 0 }, 'unitPrice'],
+		['PATCH', '/admin/baskets/123/items/1', { quantity: 1, unitPrice: 0 }, 'unitPrice'],
+		['GET', '/admin/baskets?unexpected=1', undefined, 'unexpected'],
+	]) {
+		const response = await sendJson(method, path, input);
+		assert.equal(response.status, 400, path);
+		const body = await response.json();
+		assert.deepEqual(body.details, {});
+		assert.ok(body.formErrors.some((message) => message.includes(field)));
+	}
+	assert.equal(lookup.mock.callCount(), 0);
+	assert.equal(customerLookup.mock.callCount(), 0);
+	assert.equal(list.mock.callCount(), 0);
+});
+
+test('admin basket item mutations reject boolean and array quantities before basket lookup', async (t) => {
+	const lookup = t.mock.method(basketRepository, 'findByBasketId');
+	for (const quantity of [true, [1]]) {
+		for (const [method, path, input] of [
+			['POST', '/admin/baskets/123/items', { productId: 1, quantity }],
+			['PATCH', '/admin/baskets/123/items/1', { quantity }],
+		]) {
+			const response = await sendJson(method, path, input);
+			assert.equal(response.status, 400);
+			assert.ok((await response.json()).details.quantity.length > 0);
+		}
+	}
+	assert.equal(lookup.mock.callCount(), 0);
+});
+
 test('POST /admin/baskets creates an empty basket for a customer by email', async () => {
 	const response = await sendJson('POST', '/admin/baskets', { email: ' ADA@example.com ' });
 	assert.equal(response.status, 201);

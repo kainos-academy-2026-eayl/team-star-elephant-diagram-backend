@@ -41,6 +41,7 @@ before(async () => {
 		userRepository: repository(customers, 'userId'),
 		tokenService: tokens,
 		refreshSessionRepository: sessions,
+		authRateLimitOptions: { limit: 1000 },
 	}).listen(0, '127.0.0.1');
 	await once(server, 'listening');
 	url = `http://127.0.0.1:${server.address().port}`;
