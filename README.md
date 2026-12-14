@@ -50,6 +50,14 @@ The health check's `time` is the current UTC time in ISO 8601 format.
 
 ## Payment request validation
 
+`POST /login` and `POST /admin/login` accept only `email` and `password`.
+`POST /register` accepts only `forename`, `surname`, `email` and `password`.
+Unexpected fields return HTTP 400 before account lookup or creation, with their
+names reported in `formErrors`; invalid known fields are reported in `details`.
+Existing email/name normalisation and password length limits are unchanged.
+Form-only values such as `confirmPassword` and `returnTo` must not be sent to
+these backend endpoints; the frontend already filters them out.
+
 `POST /payment/complete-payment` requires a customer access token and a JSON
 body containing only `reservationId`, a numeric integer from 1 to 2,147,483,647.
 Numeric strings, out-of-range values and additional fields are rejected with

@@ -139,6 +139,24 @@ test('POST /admin/login rejects invalid input', async () => {
   assert.equal((await response.json()).error, 'Invalid login details')
 })
 
+test('POST /admin/login rejects unexpected fields before looking up credentials', async (t) => {
+  const lookup = t.mock.method(inMemoryAdminRepository, 'findByEmail')
+  const response = await login({
+    email: 'admin@example.com',
+    password: 'correct-horse',
+    role: 'SuperAdmin',
+    adminId: 99,
+  })
+
+  assert.equal(response.status, 400)
+  const body = await response.json()
+  assert.equal(body.error, 'Invalid login details')
+  assert.deepEqual(body.details, {})
+  assert.match(body.formErrors.join(' '), /role/)
+  assert.match(body.formErrors.join(' '), /adminId/)
+  assert.equal(lookup.mock.callCount(), 0)
+})
+
 test('POST /admin/login returns 500 on repository failure', async () => {
   failLookup = true
   try {
