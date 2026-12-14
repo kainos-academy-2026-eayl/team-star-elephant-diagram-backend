@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { after, before, test } from 'node:test'
 import { createApp } from '../src/app.ts'
 import { AUTH_RATE_LIMIT_OPTIONS, rateLimitMax } from '../src/middleware/authRateLimiter.ts'
+import { REQUEST_RATE_LIMIT_OPTIONS } from '../src/middleware/requestRateLimiter.ts'
 import { memoryRefreshSessions } from './helpers/refreshSessions.mjs'
 import './helpers/authEnvironment.mjs'
 
@@ -53,6 +54,13 @@ test('auth rate limiter uses 10 requests per 15 minutes with standard headers on
   assert.equal(AUTH_RATE_LIMIT_OPTIONS.windowMs, 15 * 60 * 1000)
   assert.equal(AUTH_RATE_LIMIT_OPTIONS.standardHeaders, true)
   assert.equal(AUTH_RATE_LIMIT_OPTIONS.legacyHeaders, false)
+})
+
+test('request rate limiter defaults to 100 requests per 15 minutes with standard headers only', () => {
+  assert.equal(REQUEST_RATE_LIMIT_OPTIONS.limit, 100)
+  assert.equal(REQUEST_RATE_LIMIT_OPTIONS.windowMs, 15 * 60 * 1000)
+  assert.equal(REQUEST_RATE_LIMIT_OPTIONS.standardHeaders, true)
+  assert.equal(REQUEST_RATE_LIMIT_OPTIONS.legacyHeaders, false)
 })
 
 test('RATE_LIMIT_MAX replaces rate limits outside production only', (t) => {
@@ -133,6 +141,103 @@ test('admin login uses the configured auth rate-limit options', async () => {
     assert.equal(second.status, 429)
   } finally {
     await new Promise((resolve) => overrideServer.close(resolve))
+  }
+})
+
+test('request rate limiter allows requests below its configured limit and blocks excess requests', async (t) => {
+  const saved = {
+    max: process.env.REQUEST_RATE_LIMIT_MAX,
+    windowMs: process.env.REQUEST_RATE_LIMIT_WINDOW_MS,
+  }
+  delete process.env.REQUEST_RATE_LIMIT_MAX
+  delete process.env.REQUEST_RATE_LIMIT_WINDOW_MS
+  t.after(() => {
+    if (saved.max === undefined) delete process.env.REQUEST_RATE_LIMIT_MAX
+    else process.env.REQUEST_RATE_LIMIT_MAX = saved.max
+    if (saved.windowMs === undefined) delete process.env.REQUEST_RATE_LIMIT_WINDOW_MS
+    else process.env.REQUEST_RATE_LIMIT_WINDOW_MS = saved.windowMs
+  })
+
+  const limitedServer = createApp({
+    userRepository: emptyUserRepository,
+    adminRepository: emptyAdminRepository,
+    refreshSessionRepository: memoryRefreshSessions(),
+    requestRateLimitOptions: { limit: 2, windowMs: 60_000 },
+    startReservationExpirationJob: false,
+  }).listen(0, '127.0.0.1')
+  await once(limitedServer, 'listening')
+  const limitedUrl = `http://127.0.0.1:${limitedServer.address().port}`
+
+  try {
+    for (let requestNumber = 1; requestNumber <= 2; requestNumber++) {
+      const response = await fetch(`${limitedUrl}/`, { method: 'GET' })
+      assert.equal(response.status, 404, `request ${requestNumber} should reach the router`)
+      assert.equal(response.headers.get('ratelimit-limit'), '2')
+      assert.equal(response.headers.get('x-ratelimit-limit'), null)
+    }
+
+    const blocked = await fetch(`${limitedUrl}/`, { method: 'GET' })
+    assert.equal(blocked.status, 429)
+    assert.deepEqual(await blocked.json(), { error: 'Too many requests, please try again later' })
+    assert.equal((await fetch(`${limitedUrl}/health`)).status, 200)
+  } finally {
+    await new Promise((resolve) => limitedServer.close(resolve))
+  }
+})
+
+test('request rate limiter reads its configurable limit from the environment', async (t) => {
+  const saved = {
+    max: process.env.REQUEST_RATE_LIMIT_MAX,
+    windowMs: process.env.REQUEST_RATE_LIMIT_WINDOW_MS,
+    devMax: process.env.RATE_LIMIT_MAX,
+    env: process.env.NODE_ENV,
+  }
+  delete process.env.RATE_LIMIT_MAX
+  process.env.NODE_ENV = 'production'
+  process.env.REQUEST_RATE_LIMIT_MAX = '1'
+  process.env.REQUEST_RATE_LIMIT_WINDOW_MS = '60000'
+  t.after(() => {
+    if (saved.max === undefined) delete process.env.REQUEST_RATE_LIMIT_MAX
+    else process.env.REQUEST_RATE_LIMIT_MAX = saved.max
+    if (saved.windowMs === undefined) delete process.env.REQUEST_RATE_LIMIT_WINDOW_MS
+    else process.env.REQUEST_RATE_LIMIT_WINDOW_MS = saved.windowMs
+    if (saved.devMax === undefined) delete process.env.RATE_LIMIT_MAX
+    else process.env.RATE_LIMIT_MAX = saved.devMax
+    if (saved.env === undefined) delete process.env.NODE_ENV
+    else process.env.NODE_ENV = saved.env
+  })
+
+  assert.throws(() => {
+    process.env.REQUEST_RATE_LIMIT_MAX = 'invalid'
+    createApp({
+      userRepository: emptyUserRepository,
+      adminRepository: emptyAdminRepository,
+      refreshSessionRepository: memoryRefreshSessions(),
+      passwordResetDelivery: async () => {},
+      startReservationExpirationJob: false,
+    })
+  }, /REQUEST_RATE_LIMIT_MAX must be a positive integer/)
+
+  process.env.REQUEST_RATE_LIMIT_MAX = '1'
+  const limitedServer = createApp({
+    userRepository: emptyUserRepository,
+    adminRepository: emptyAdminRepository,
+    refreshSessionRepository: memoryRefreshSessions(),
+    passwordResetDelivery: async () => {},
+    startReservationExpirationJob: false,
+  }).listen(0, '127.0.0.1')
+  await once(limitedServer, 'listening')
+  const limitedUrl = `http://127.0.0.1:${limitedServer.address().port}`
+
+  try {
+    const allowed = await fetch(`${limitedUrl}/`, { method: 'GET' })
+    assert.equal(allowed.status, 404)
+    assert.equal(allowed.headers.get('ratelimit-limit'), '1')
+
+    const blocked = await fetch(`${limitedUrl}/`, { method: 'GET' })
+    assert.equal(blocked.status, 429)
+  } finally {
+    await new Promise((resolve) => limitedServer.close(resolve))
   }
 })
 
