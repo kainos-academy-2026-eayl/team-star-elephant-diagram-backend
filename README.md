@@ -414,6 +414,21 @@ access and no Key Vault role. Soft-deleted vaults and secrets are retained for
 seven days. Purge protection cannot be disabled once enabled and prevents
 early permanent deletion.
 
+The GitHub OIDC deployment identity must also be able to create role assignments
+for the Key Vault, ACR, and workbook resources managed by Terraform. Grant a
+subscription administrator or resource administrator **User Access Administrator**
+at the relevant resource group scope:
+
+```bash
+scripts/grant-terraform-rbac.sh <subscription-id> <github-oidc-client-id> rg-sed-dev
+scripts/grant-terraform-rbac.sh <subscription-id> <github-oidc-client-id> rg-sed-prod
+```
+
+Run this with an Azure account that has permission to manage role assignments.
+The script requires the resource group to exist already. It grants only that
+resource group's role-assignment scope; do not add this role at subscription
+scope unless broader delegation is explicitly approved.
+
 The vault currently allows public network access because the Container Apps
 environment is not VNet-integrated and has no private endpoint path to the
 vault. RBAC still controls secret reads, but this is not network isolation;
