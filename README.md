@@ -415,8 +415,8 @@ seven days. Purge protection cannot be disabled once enabled and prevents
 early permanent deletion.
 
 The GitHub OIDC deployment identity must also be able to create role assignments
-for the Key Vault, ACR, and workbook resources managed by Terraform. Grant a
-subscription administrator or resource administrator **User Access Administrator**
+for the Key Vault, ACR, and workbook resources managed by Terraform. Grant the
+GitHub OIDC deployment service principal **User Access Administrator**
 at the relevant resource group scope:
 
 ```bash
