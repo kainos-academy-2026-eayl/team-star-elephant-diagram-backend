@@ -50,6 +50,14 @@ The health check's `time` is the current UTC time in ISO 8601 format.
 
 ## Payment request validation
 
+`POST /login` and `POST /admin/login` accept only `email` and `password`.
+`POST /register` accepts only `forename`, `surname`, `email` and `password`.
+Unexpected fields return HTTP 400 before account lookup or creation, with their
+names reported in `formErrors`; invalid known fields are reported in `details`.
+Existing email/name normalisation and password length limits are unchanged.
+Form-only values such as `confirmPassword` and `returnTo` must not be sent to
+these backend endpoints; the frontend already filters them out.
+
 `POST /payment/complete-payment` requires a customer access token and a JSON
 body containing only `reservationId`, a numeric integer from 1 to 2,147,483,647.
 Numeric strings, out-of-range values and additional fields are rejected with
@@ -60,6 +68,13 @@ object containing message arrays for each invalid or unexpected field.
 Product IDs for `GET /products/:id` and
 `GET /products/:productId/available-quantity` must resolve to positive integers
 no larger than 2,147,483,647. Invalid IDs return HTTP 400 before database access.
+
+## Dashboard request validation
+
+`GET /admin/dashboards/:key` accepts only dashboard keys defined by the role
+mapping: `super-admin`, `admin`, `inventory`, `finance` and `customer-service`.
+Unknown keys return HTTP 400 with `details.key`, including for SuperAdmin.
+Authentication and role checks run first, preserving HTTP 401/403 responses.
 
 ## Basket request validation
 
@@ -658,11 +673,38 @@ seven-day lifetime from login**. Refreshing does not extend that lifetime.
    unchanged. Express will only use forwarding headers from configured proxy
    addresses. Leave this unset when the backend is accessed directly, and
    never trust all proxy addresses.
-4. Login, registration, admin and password-reset endpoints are rate-limited per
-   IP address. End-to-end test runs (see the test harness repository) log in far
-   more often than real users, so for local test runs only you can set
-   `RATE_LIMIT_MAX=1000` to replace every per-IP limit. It is ignored when
-   `NODE_ENV=production`.
+4. All backend routes except `/health` have a per-IP rate limit of 100 requests
+   per 15 minutes by default. Configure `REQUEST_RATE_LIMIT_MAX` and
+   `REQUEST_RATE_LIMIT_WINDOW_MS` as positive integers; excess requests return
+   HTTP 429. Login, registration, admin and password-reset endpoints retain
+   their stricter limits. The global limiter uses an in-memory store, so its
+   counters are per process; the current Container Apps backend is constrained
+   to one replica. Use a shared rate-limit store before scaling it beyond one.
+   For local test runs only, `RATE_LIMIT_MAX=1000` replaces per-IP limits and is
+   ignored when `NODE_ENV=production`.
+   The backend's private ingress is called server-to-server by the frontend,
+   so backend requests share the frontend's source IP unless a trusted proxy
+   explicitly forwards the original client address. This is an aggregate
+   backend safety limit, not a per-browser quota; don't trust client-supplied
+   forwarding headers.
+
+### DDoS protection
+
+The current Terraform deployment exposes the frontend through Azure Container
+Apps managed ingress and keeps backend ingress internal. It does not create a
+customer-managed virtual network or public IP. Azure DDoS Network Protection
+is configured for virtual networks and their public IPs, so it cannot be
+attached to this managed ingress. Azure's automatic infrastructure-level DDoS
+protection covers Azure public IPs; the application rate limiter above is an
+additional application-layer control, not a replacement for a DDoS plan.
+
+If stronger application-layer protection is required, put the public endpoint
+behind a WAF such as Azure Front Door WAF with a rate-limit rule. If a
+customer-managed public IP is introduced, place it in a virtual network with
+Azure DDoS Network Protection.
+See Microsoft's [Container Apps networking
+documentation](https://learn.microsoft.com/en-us/azure/container-apps/networking)
+and [DDoS protection overview](https://learn.microsoft.com/en-us/azure/networking/design-guide/ddos).
 
 ### API
 
