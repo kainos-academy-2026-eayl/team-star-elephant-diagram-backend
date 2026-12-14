@@ -39,6 +39,7 @@ import { z } from 'zod';
 import prisma from './prismaClient';
 import { InventoryService } from './services/inventoryService';
 import { createInventoryRouter } from './routes/inventoryRoutes';
+import { createRequestRateLimiter } from './middleware/requestRateLimiter';
 
 export interface AppDependencies {
 	productRepository?: ProductRepository;
@@ -50,6 +51,7 @@ export interface AppDependencies {
 	tokenService?: TokenService;
 	refreshSessionRepository?: RefreshSessionRepository;
 	authRateLimitOptions?: Partial<RateLimitOptions>;
+	requestRateLimitOptions?: Partial<RateLimitOptions>;
 	trustedProxyAddresses?: string[];
 	passwordResetRepository?: PasswordResetRepository;
 	passwordResetDelivery?: PasswordResetDelivery;
@@ -73,6 +75,7 @@ export function createApp({
 	tokenService = createTokenService(),
 	refreshSessionRepository = prismaRefreshSessionRepository,
 	authRateLimitOptions = {},
+	requestRateLimitOptions = {},
 	trustedProxyAddresses = process.env.TRUSTED_PROXY_IPS?.split(',').map((address) => address.trim()).filter(Boolean) ?? [],
 	passwordResetRepository = prismaPasswordResetRepository,
 	passwordResetDelivery = createConsoleResetDelivery(),
@@ -91,6 +94,10 @@ export function createApp({
 	});
 	app.set('view engine', 'njk');
 
+	app.use(createRequestRateLimiter({
+		...requestRateLimitOptions,
+		skip: (request) => request.path === '/health',
+	}));
 	app.use(express.json({ limit: '100kb' }));
 	app.use(cookieParser());
 
