@@ -176,17 +176,18 @@ jobs:
           terraform_wrapper: false
 
       - name: Terraform Init
-        run: terraform init -input=false -backend-config="key=backend-${ENVIRONMENT}.tfstate"
+        run: |
+          if [ -z "$TF_VAR_workbook_editor_group_object_ids" ]; then
+            echo "::error::Set the WORKBOOK_EDITOR_GROUP_OBJECT_IDS repository variable to a JSON array."
+            exit 1
+          fi
+          terraform init -input=false -backend-config="key=backend-${ENVIRONMENT}.tfstate"
 
       - name: Terraform Validate
         run: terraform validate
 
       - name: Terraform Plan
         run: |
-          if [ -z "$TF_VAR_workbook_editor_group_object_ids" ]; then
-            echo "::error::Set the WORKBOOK_EDITOR_GROUP_OBJECT_IDS repository variable to a JSON array."
-            exit 1
-          fi
           echo "Planning $ENVIRONMENT against backend-${ENVIRONMENT}.tfstate"
           terraform plan -input=false -no-color -var-file="${ENVIRONMENT}.tfvars" -out=tfplan
 
@@ -554,7 +555,12 @@ jobs:
         run: echo "version=$(terraform version -json | jq -r .terraform_version)" >> "$GITHUB_OUTPUT"
 
       - name: Terraform Init
-        run: terraform init -input=false -backend-config="key=backend-prod.tfstate"
+        run: |
+          if [ -z "$TF_VAR_workbook_editor_group_object_ids" ]; then
+            echo "::error::Set the WORKBOOK_EDITOR_GROUP_OBJECT_IDS repository variable to a JSON array."
+            exit 1
+          fi
+          terraform init -input=false -backend-config="key=backend-prod.tfstate"
 
       - name: Verify images exist in prod or dev ACR
         id: acr
@@ -594,10 +600,6 @@ jobs:
 
       - name: Terraform Plan
         run: |
-          if [ -z "$TF_VAR_workbook_editor_group_object_ids" ]; then
-            echo "::error::Set the WORKBOOK_EDITOR_GROUP_OBJECT_IDS repository variable to a JSON array."
-            exit 1
-          fi
           echo "Planning prod against backend-prod.tfstate"
           terraform plan -input=false -no-color -var-file="prod.tfvars" -out=tfplan
 

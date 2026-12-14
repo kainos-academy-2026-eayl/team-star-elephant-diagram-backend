@@ -337,7 +337,7 @@ group object IDs before local plans. For CI, configure the repository variable
 `WORKBOOK_EDITOR_GROUP_OBJECT_IDS` with the same JSON array (for example,
 `["00000000-0000-0000-0000-000000000000"]`; use `[]` only when no editor groups
 are intended). The dev deployment, production plan, and PR plan jobs pass this
-value to Terraform and fail before planning if the variable is missing. The
+value to Terraform and fail before initialization if the variable is missing. The
 Terraform variable has no default, so local plans also require an explicit
 choice instead of silently removing configured role assignments.
 Review inherited Azure RBAC assignments too: broader roles such as Contributor

@@ -370,13 +370,14 @@ jobs:
         with:
           terraform_wrapper: false
       - name: Terraform Init
-        run: terraform init -input=false -backend-config="key=backend-${ENVIRONMENT}.tfstate"
-      - name: Terraform Plan
         run: |
           if [ -z "$TF_VAR_workbook_editor_group_object_ids" ]; then
             echo "::error::Set the WORKBOOK_EDITOR_GROUP_OBJECT_IDS repository variable to a JSON array."
             exit 1
           fi
+          terraform init -input=false -backend-config="key=backend-${ENVIRONMENT}.tfstate"
+      - name: Terraform Plan
+        run: |
           echo "Planning $ENVIRONMENT against backend-${ENVIRONMENT}.tfstate"
           terraform plan -input=false -no-color -var-file="${ENVIRONMENT}.tfvars" -out=tfplan
       - name: Render plan
