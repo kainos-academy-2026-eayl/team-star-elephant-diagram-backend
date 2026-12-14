@@ -70,6 +70,11 @@ Product IDs for `GET /products/:id` and
 `GET /products/:productId/available-quantity` must resolve to positive integers
 no larger than 2,147,483,647. Invalid IDs return HTTP 400 before database access.
 
+`PUT /profile/shipping-address` requires customer authentication and accepts only
+`addressLine1`, optional `addressLine2`, `city` and `postcode`. Values are trimmed;
+required fields cannot be blank. Address lines are limited to 100 characters,
+city to 50 and postcode to 20. Invalid fields return HTTP 400 with `details`;
+unexpected fields and invalid body shapes are reported in `formErrors`.
 ## Basket request validation
 
 Customer basket additions accept only `productId` and optional `quantity`
@@ -80,12 +85,6 @@ Admin basket item mutations share these rules, but additions require `quantity`.
 Admin basket creation accepts only `email`; basket searches accept only `search`,
 `q` and `page`. Unexpected fields return HTTP 400 with `formErrors`; invalid
 known fields are reported in `details`, before basket service operations.
-
-`PUT /profile/shipping-address` requires customer authentication and accepts only
-`addressLine1`, optional `addressLine2`, `city` and `postcode`. Values are trimmed;
-required fields cannot be blank. Address lines are limited to 100 characters,
-city to 50 and postcode to 20. Invalid fields return HTTP 400 with `details`;
-unexpected fields and invalid body shapes are reported in `formErrors`.
 
 ## Docker
 
