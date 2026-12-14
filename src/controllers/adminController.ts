@@ -34,6 +34,10 @@ const userIdSchema = z
 	.transform(Number)
 	.pipe(z.number().max(2_147_483_647));
 
+const dashboardParamsSchema = z.object({
+	key: z.enum(Object.values(DASHBOARD_BY_ROLE)),
+});
+
 const userListQuerySchema = z.object({
 	search: z.string().trim().max(100).optional(),
 	page: z.coerce.number().int().positive().max(100_000).optional(),
@@ -138,9 +142,11 @@ export function adminController(
 		const loginValidation = loginSchema.safeParse(req.body);
 
 		if (!loginValidation.success) {
+			const { fieldErrors, formErrors } = z.flattenError(loginValidation.error);
 			res.status(400).json({
 				error: 'Invalid login details',
-				details: z.flattenError(loginValidation.error).fieldErrors,
+				details: fieldErrors,
+				...(formErrors.length > 0 ? { formErrors } : {}),
 			});
 			return;
 		}
