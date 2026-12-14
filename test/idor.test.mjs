@@ -280,11 +280,24 @@ test('profile read and shipping-address update ignore forged userId parameters a
 	assert.equal(profile.user.userId, 2);
 	assert.equal(profile.user.email, 'bob@example.com');
 
-	const putRes = await fetch(`${baseUrl}/profile/shipping-address`, {
+	const forgedPutRes = await fetch(`${baseUrl}/profile/shipping-address`, {
 		method: 'PUT',
 		headers: { 'content-type': 'application/json', authorization: `Bearer ${bobToken}` },
 		body: JSON.stringify({
 			userId: 1,
+			addressLine1: '99 Hijack Lane',
+			city: 'Cork',
+			postcode: 'T12 9ZZ',
+		}),
+	});
+	assert.equal(forgedPutRes.status, 400);
+	assert.equal(state.users.get(1).addressLine1, '1 Alice Way');
+	assert.notEqual(state.users.get(2).addressLine1, '99 Hijack Lane');
+
+	const putRes = await fetch(`${baseUrl}/profile/shipping-address`, {
+		method: 'PUT',
+		headers: { 'content-type': 'application/json', authorization: `Bearer ${bobToken}` },
+		body: JSON.stringify({
 			addressLine1: '99 Hijack Lane',
 			city: 'Cork',
 			postcode: 'T12 9ZZ',
