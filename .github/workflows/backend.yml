@@ -107,6 +107,7 @@ jobs:
       PUSHED_BACKEND_IMAGE_TAG: ${{ needs.push-image.outputs.backend_image_tag }}
       OVERRIDE_FRONTEND_IMAGE_TAG: ${{ vars.FRONTEND_IMAGE_TAG }}
       TF_VAR_alert_email_addresses: ${{ secrets.ALERT_EMAIL_ADDRESSES }}
+      TF_VAR_workbook_editor_group_object_ids: ${{ vars.WORKBOOK_EDITOR_GROUP_OBJECT_IDS }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -175,7 +176,12 @@ jobs:
           terraform_wrapper: false
 
       - name: Terraform Init
-        run: terraform init -input=false -backend-config="key=backend-${ENVIRONMENT}.tfstate"
+        run: |
+          if [ -z "$TF_VAR_workbook_editor_group_object_ids" ]; then
+            echo "::error::Set the WORKBOOK_EDITOR_GROUP_OBJECT_IDS repository variable to a JSON array."
+            exit 1
+          fi
+          terraform init -input=false -backend-config="key=backend-${ENVIRONMENT}.tfstate"
 
       - name: Terraform Validate
         run: terraform validate
@@ -465,6 +471,7 @@ jobs:
       INPUT_FRONTEND_IMAGE_TAG: ${{ inputs.frontend_image_tag }}
       PROD_PLAN_ONLY: ${{ vars.PROD_PLAN_ONLY }}
       TF_VAR_alert_email_addresses: ${{ secrets.ALERT_EMAIL_ADDRESSES }}
+      TF_VAR_workbook_editor_group_object_ids: ${{ vars.WORKBOOK_EDITOR_GROUP_OBJECT_IDS }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -548,7 +555,12 @@ jobs:
         run: echo "version=$(terraform version -json | jq -r .terraform_version)" >> "$GITHUB_OUTPUT"
 
       - name: Terraform Init
-        run: terraform init -input=false -backend-config="key=backend-prod.tfstate"
+        run: |
+          if [ -z "$TF_VAR_workbook_editor_group_object_ids" ]; then
+            echo "::error::Set the WORKBOOK_EDITOR_GROUP_OBJECT_IDS repository variable to a JSON array."
+            exit 1
+          fi
+          terraform init -input=false -backend-config="key=backend-prod.tfstate"
 
       - name: Verify images exist in prod or dev ACR
         id: acr
