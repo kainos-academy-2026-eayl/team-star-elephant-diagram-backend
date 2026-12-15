@@ -378,41 +378,35 @@ does not check database connectivity.
 
 ## Observability workbook audit
 
-The observability workbook grants the built-in **Workbook Contributor** role only
-to the Entra ID groups listed in `workbook_editor_group_object_ids`, scoped to
-that workbook. Set `TF_VAR_workbook_editor_group_object_ids` to a JSON array of
-group object IDs before local plans. For CI, configure the repository variable
-`WORKBOOK_EDITOR_GROUP_OBJECT_IDS` with the same JSON array (for example,
-`["00000000-0000-0000-0000-000000000000"]`; use `[]` only when no editor groups
-are intended). The dev deployment, production plan, and PR plan jobs pass this
-value to Terraform and fail before initialization if the variable is missing. The
-Terraform variable has no default, so local plans also require an explicit
-choice instead of silently removing configured role assignments.
-Review inherited Azure RBAC assignments too: broader roles such as Contributor
-or Owner can also edit the workbook.
+Terraform does not manage workbook editor role assignments or the
+subscription-level diagnostic setting: the deployment identity cannot manage
+those permissions. Workbook access therefore depends on existing Azure RBAC
+assignments, including inherited Contributor and Owner roles. Workbook
+write/delete audit data appears in the workbook only if an existing
+subscription diagnostic setting sends Administrative activity logs to the
+Log Analytics workspace. The storage archive receives those logs only if an
+existing setting sends them there; this is not configured by Terraform.
 
-Subscription Administrative activity logs are sent to Log Analytics and a
-private storage container. The workbook displays successful and failed workbook
-write/delete operations with caller, operation, resource ID, and timestamp.
-Log Analytics keeps data for 30 days; the storage archive retains it for 365
-days under a locked immutability policy. Locking is irreversible, prevents
-early log deletion, and also prevents deleting the container or its storage
-account while the policy is in effect.
+The audit storage account, private container, locked 365-day immutability
+policy, and storage-access diagnostics remain managed to preserve resources
+created by the partially failed deployment. The lock is irreversible and can
+prevent deleting the container or storage account. These resources may incur
+costs even when no subscription activity logs are being archived.
 
-The audit storage account uses geo-replication and 30-day blob soft delete.
-It logs use of SAS tokens that exceed the one-day expiration policy. Blob and
-queue read, write, and delete events are sent to the Log Analytics workspace.
+Existing managed role assignments, the subscription diagnostic setting, and
+the separate frontend identity, if present in Terraform state, are detached
+without deleting the Azure resources. They must be reviewed separately by an
+Azure administrator; this change does not revoke existing access.
 
 ## Azure deployment: Stage 1 - Key Vault
 
 [Terraform](my-infrastructure/main.tf) creates an empty Standard Key Vault in
 the existing resource group. It uses the authenticated Azure tenant, Azure
-RBAC, and the existing environment and random suffix for naming. The backend
-managed identity receives **Key Vault Secrets User** only on the individual
-secrets it references. The frontend has a separate identity with ACR pull
-access and no Key Vault role. Soft-deleted vaults and secrets are retained for
-seven days. Purge protection cannot be disabled once enabled and prevents
-early permanent deletion.
+RBAC, and the existing environment and random suffix for naming. The frontend
+and backend share the existing managed identity, whose Key Vault and ACR access
+depends on existing Azure role assignments. Terraform does not configure these
+grants. Soft-deleted vaults and secrets are retained for seven days. Purge
+protection cannot be disabled once enabled and prevents early permanent deletion.
 
 The vault currently allows public network access because the Container Apps
 environment is not VNet-integrated and has no private endpoint path to the
@@ -476,11 +470,10 @@ complete the private access setup.
 
 The backend and PostgreSQL currently run as containers in the same internal
 Container App. The frontend can reach the backend through environment-internal
-ingress, while PostgreSQL has no separate ingress. The backend's user-assigned managed
-identity reads its Key Vault references, and the frontend uses a separate
-identity that can only pull its image from ACR. Terraform scopes the backend's
-Key Vault read role to the seven referenced secrets instead of granting
-vault-wide access.
+ingress, while PostgreSQL has no separate ingress. Both apps use the same
+user-assigned managed identity for ACR, and the backend uses it for Key Vault
+references. Access depends on existing Azure role assignments; Terraform does
+not enforce secret-scoped access or isolate the frontend identity.
 
 This does **not** yet remove database credentials or fully restrict database
 permissions. The bundled PostgreSQL image does not support Azure Managed
@@ -507,8 +500,8 @@ Remediation plan:
 3. Integrate Container Apps with the VNet, add private endpoints and private
    DNS for Key Vault and PostgreSQL, then disable public network access once
    both environments and deployment paths are verified.
-4. Remove any pre-existing vault-wide or inherited Key Vault grants to the
-   workload identities after confirming the secret-scoped permissions work.
+4. Have an Azure administrator separate the frontend and backend identities
+   and scope the backend's Key Vault permissions to the required secrets.
 
 ## Frontend integration
 

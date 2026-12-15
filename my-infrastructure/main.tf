@@ -1,16 +1,6 @@
 locals {
   environment = var.environment
 
-  backend_key_vault_secrets = toset([
-    "jwt-secret",
-    "admin-access-token-secret",
-    "admin-refresh-token-secret",
-    "database-url",
-    "postgres-password",
-    "admin-seed-password",
-    "customer-seed-password",
-  ])
-
   common_tags = {
     environment = local.environment
     project     = "team-star-elephant"
@@ -82,29 +72,19 @@ resource "azurerm_user_assigned_identity" "app" {
   tags                = local.common_tags
 }
 
-resource "azurerm_user_assigned_identity" "frontend" {
-  name                = "id-sed-frontend-${local.environment}-${random_integer.suffix.result}"
-  resource_group_name = module.resource_group.name
-  location            = module.resource_group.location
-  tags                = local.common_tags
+removed {
+  from = azurerm_user_assigned_identity.frontend
+  lifecycle { destroy = false }
 }
 
-resource "azurerm_role_assignment" "backend_key_vault_secrets_user" {
-  for_each = local.backend_key_vault_secrets
-
-  scope                            = "${azurerm_key_vault.app.id}/secrets/${each.key}"
-  role_definition_name             = "Key Vault Secrets User"
-  principal_id                     = azurerm_user_assigned_identity.app.principal_id
-  principal_type                   = "ServicePrincipal"
-  skip_service_principal_aad_check = true
+removed {
+  from = azurerm_role_assignment.backend_key_vault_secrets_user
+  lifecycle { destroy = false }
 }
 
-resource "azurerm_role_assignment" "frontend_acr_pull" {
-  scope                            = azurerm_container_registry.practice_acr.id
-  role_definition_name             = "AcrPull"
-  principal_id                     = azurerm_user_assigned_identity.frontend.principal_id
-  principal_type                   = "ServicePrincipal"
-  skip_service_principal_aad_check = true
+removed {
+  from = azurerm_role_assignment.frontend_acr_pull
+  lifecycle { destroy = false }
 }
 
 resource "azurerm_container_app_environment" "app" {
@@ -153,8 +133,6 @@ resource "azurerm_container_app" "backend" {
       percentage      = 100
     }
   }
-
-  depends_on = [azurerm_role_assignment.backend_key_vault_secrets_user]
 
   template {
 
@@ -286,12 +264,12 @@ resource "azurerm_container_app" "frontend" {
 
   identity {
     type         = "UserAssigned"
-    identity_ids = [azurerm_user_assigned_identity.frontend.id]
+    identity_ids = [azurerm_user_assigned_identity.app.id]
   }
 
   registry {
     server   = azurerm_container_registry.practice_acr.login_server
-    identity = azurerm_user_assigned_identity.frontend.id
+    identity = azurerm_user_assigned_identity.app.id
   }
 
   ingress {
@@ -331,7 +309,6 @@ resource "azurerm_container_app" "frontend" {
     }
   }
 
-  depends_on = [azurerm_role_assignment.frontend_acr_pull]
 }
 
 
@@ -424,26 +401,13 @@ resource "azurerm_application_insights_workbook" "observability" {
   })
 }
 
-resource "azurerm_role_assignment" "workbook_editor" {
-  for_each = var.workbook_editor_group_object_ids
-
-  name                 = uuidv5("url", "${azurerm_application_insights_workbook.observability.id}|${each.value}|Workbook Contributor")
-  scope                = azurerm_application_insights_workbook.observability.id
-  role_definition_name = "Workbook Contributor"
-  principal_id         = each.value
-  principal_type       = "Group"
+removed {
+  from = azurerm_role_assignment.workbook_editor
+  lifecycle { destroy = false }
 }
 
-resource "azurerm_monitor_diagnostic_setting" "workbook_audit" {
-  name                       = "workbook-audit-${local.environment}"
-  target_resource_id         = "/subscriptions/${data.azurerm_client_config.current.subscription_id}"
-  log_analytics_workspace_id = azurerm_log_analytics_workspace.monitoring.id
-  storage_account_id         = azurerm_storage_account.workbook_audit.id
-
-  enabled_log {
-    category = "Administrative"
-  }
-
-  depends_on = [azurerm_storage_container_immutability_policy.workbook_audit]
+removed {
+  from = azurerm_monitor_diagnostic_setting.workbook_audit
+  lifecycle { destroy = false }
 }
 
