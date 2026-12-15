@@ -100,16 +100,6 @@ variable "frontend_env" {
   description = "Non-secret frontend environment variables."
 }
 
-variable "workbook_editor_group_object_ids" {
-  type        = set(string)
-  description = "Entra ID group object IDs allowed to edit the observability workbook."
-
-  validation {
-    condition     = alltrue([for object_id in var.workbook_editor_group_object_ids : can(regex("^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", object_id))])
-    error_message = "workbook_editor_group_object_ids must contain valid Entra ID group object IDs."
-  }
-}
-
 variable "alert_email_addresses" {
   type        = list(string)
   description = "Email addresses to notify via the Azure Monitor Action Group."
