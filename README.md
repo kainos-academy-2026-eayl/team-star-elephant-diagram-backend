@@ -331,7 +331,8 @@ and the slim runtime. Only compiled code, package metadata and production
 dependencies, including the generated Prisma Client, enter the runtime image.
 Development and optional dependencies are pruned after generation so Prisma
 Client's optional Prisma CLI and TypeScript peers do not enter the runtime.
-The application runs as the non-root `node` user.
+The runtime image does not include npm or npx; use the build or migrations
+stage for npm commands. The application runs as the non-root `node` user.
 
 Supply configuration at runtime; `.env` files are excluded from the build:
 
