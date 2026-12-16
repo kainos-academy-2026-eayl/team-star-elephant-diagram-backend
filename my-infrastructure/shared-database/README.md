@@ -58,12 +58,16 @@ stopping it takes prod down.
 
 ```sh
 az login
+export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"   # AzureRM 4.x requires it
 read -s TF_VAR_admin_password; export TF_VAR_admin_password
 cd my-infrastructure/shared-database
 terraform init
 terraform plan -var-file=shared.tfvars -out=tfplan
 terraform apply tfplan
 ```
+
+`admin_password` is ephemeral, so it must still be set in the same shell when
+running `terraform apply tfplan`.
 
 The admin password is write-only and is not stored in Terraform state.
 To rotate it, change `TF_VAR_admin_password` and increment
@@ -145,8 +149,9 @@ its data.
 ## 5. Prod cutover (copy data)
 
 Production is applied by the manual **Backend CI/CD** workflow after `prod`
-approval. Switch prod to the shared server **before** approving the plan that
-removes the sidecar, because removing it deletes the old data.
+approval. The sidecar has no volume: **any** restart of the prod backend
+revision (step 4, a deploy, a crash) recreates it empty. So the copy in
+`sed_prod`, verified in step 3, is the only backup once step 4 starts.
 
 1. Announce a write freeze (no prod runs or changes) for about 15 minutes.
 2. Open the prod backend Container App > **Monitoring > Console**, select the
@@ -156,6 +161,7 @@ removes the sidecar, because removing it deletes the old data.
    ```sh
    read -s PGPASSWORD; export PGPASSWORD   # sed_prod role password
    umask 077
+   # The restore only runs if pg_dump exits successfully, so a partial dump is never loaded.
    pg_dump -h /var/run/postgresql -U prod -d app_prod --no-owner --no-privileges \
      > /tmp/prod-cutover.sql &&
    psql "host=psql-sed-shared.postgres.database.azure.com port=5432 dbname=sed_prod user=sed_prod sslmode=require" \
@@ -164,13 +170,17 @@ removes the sidecar, because removing it deletes the old data.
    ```
 
    The dump includes `_prisma_migrations`, so the next `migrate deploy` does
-   nothing, and all objects end up owned by `sed_prod`.
+   nothing, and all objects end up owned by `sed_prod`. If either command
+   fails, stop: nothing has changed for prod, and `sed_prod` is left empty
+   (single transaction), so the step can be retried.
 3. Compare `SELECT count(*)` for `"User"`, `"Product"`, `"Order"`,
-   `"AdminUser"` and `"Inventory"` in both databases.
-4. In the **prod** Key Vault, add a new `database-url` version pointing at
-   `sed_prod` (same format as dev, with `sed_prod`). Restart the active backend
-   revision and confirm an existing customer can log in and see their orders.
-   The sidecar is still present but no longer used.
+   `"AdminUser"` and `"Inventory"` in both databases. **Do not continue unless
+   they match**: from step 4 onwards there is no way back to the sidecar's data.
+4. **Point of no return.** In the **prod** Key Vault, add a new `database-url`
+   version pointing at `sed_prod` (same format as dev, with `sed_prod`).
+   Restart the active backend revision and confirm an existing customer can log
+   in and see their orders. The restart recreates the sidecar empty; it is
+   still present but no longer used.
 5. In a PR, set `use_shared_database = true` in [prod.tfvars](../prod.tfvars)
    and merge. Then run the manual prod workflow. The plan should only remove
    the `postgres` container and the `postgres-password` secret reference from
@@ -179,9 +189,15 @@ removes the sidecar, because removing it deletes the old data.
    server's active-connections metric. End the freeze, then disable the old
    `postgres-password` secret in the prod Key Vault.
 
-Rollback before step 5: restore the previous `database-url` version and
-restart the revision; prod is back on the untouched sidecar. After step 5,
-prefer fixing forward: reverting brings back an empty sidecar.
+Rollback:
+
+- **Before step 4:** nothing to undo; prod is still on its sidecar. Optionally
+  empty `sed_prod` (drop and recreate its `public` schema as `sed_prod`) before
+  retrying the copy.
+- **From step 4 onwards: fix forward.** Pointing `database-url` back at the
+  sidecar would give prod an empty database, because the restart already
+  recreated it. Fix issues on `sed_prod`, which holds the verified copy; for
+  data problems, use the server's point-in-time restore (see below).
 
 Once both environments are cut over, the CI steps that push and promote
 `postgres:17-alpine`, the sidecar branch in `main.tf`, and the one-replica
