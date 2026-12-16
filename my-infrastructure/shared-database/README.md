@@ -99,8 +99,18 @@ REVOKE CONNECT, TEMPORARY ON DATABASE sed_dev  FROM PUBLIC;
 REVOKE CONNECT, TEMPORARY ON DATABASE sed_prod FROM PUBLIC;
 ```
 
-As database owner, each role can run `prisma migrate deploy` in its own
-database (the `public` schema is owned by `pg_database_owner`).
+On Azure, the `public` schema of a database created through Azure is owned by
+`azure_pg_admin`, not the database owner, so each role cannot create tables
+until it owns its schema. Connect as `pgadmin` to **each** database and run:
+
+```sql
+-- In sed_dev:
+ALTER SCHEMA public OWNER TO sed_dev;
+-- In sed_prod:
+ALTER SCHEMA public OWNER TO sed_prod;
+```
+
+Each role can then run `prisma migrate deploy` in its own database.
 
 Check isolation: connecting as `sed_dev` to `dbname=sed_prod` must fail with
 *permission denied for database*; connecting to `dbname=sed_dev` must succeed.
