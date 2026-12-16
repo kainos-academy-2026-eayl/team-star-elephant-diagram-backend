@@ -43,6 +43,7 @@ FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
 
 RUN apt-get update \
+  && apt-get upgrade -y --no-install-recommends \
   && apt-get install -y --no-install-recommends ca-certificates openssl \
   && update-ca-certificates \
   && rm -rf /var/lib/apt/lists/*
