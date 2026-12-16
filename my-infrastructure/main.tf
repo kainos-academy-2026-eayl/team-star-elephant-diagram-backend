@@ -188,25 +188,29 @@ resource "azurerm_container_app" "backend" {
       }
     }
 
-    container {
-      name   = "postgres"
-      image  = "${azurerm_container_registry.practice_acr.login_server}/postgres:17-alpine"
-      cpu    = 0.25
-      memory = "0.5Gi"
+    # Ephemeral sidecar, removed once this environment uses the shared Flexible Server.
+    dynamic "container" {
+      for_each = var.use_shared_database ? [] : [1]
+      content {
+        name   = "postgres"
+        image  = "${azurerm_container_registry.practice_acr.login_server}/postgres:17-alpine"
+        cpu    = 0.25
+        memory = "0.5Gi"
 
-      env {
-        name  = "POSTGRES_USER"
-        value = local.environment
-      }
+        env {
+          name  = "POSTGRES_USER"
+          value = local.environment
+        }
 
-      env {
-        name  = "POSTGRES_DB"
-        value = "app_${local.environment}"
-      }
+        env {
+          name  = "POSTGRES_DB"
+          value = "app_${local.environment}"
+        }
 
-      env {
-        name        = "POSTGRES_PASSWORD"
-        secret_name = "postgres-password"
+        env {
+          name        = "POSTGRES_PASSWORD"
+          secret_name = "postgres-password"
+        }
       }
     }
   }
@@ -235,10 +239,13 @@ resource "azurerm_container_app" "backend" {
     identity            = azurerm_user_assigned_identity.app.id
   }
 
-  secret {
-    name                = "postgres-password"
-    key_vault_secret_id = "${azurerm_key_vault.app.vault_uri}secrets/postgres-password"
-    identity            = azurerm_user_assigned_identity.app.id
+  dynamic "secret" {
+    for_each = var.use_shared_database ? [] : [1]
+    content {
+      name                = "postgres-password"
+      key_vault_secret_id = "${azurerm_key_vault.app.vault_uri}secrets/postgres-password"
+      identity            = azurerm_user_assigned_identity.app.id
+    }
   }
 
   secret {

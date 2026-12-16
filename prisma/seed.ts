@@ -225,7 +225,7 @@ async function main() {
         await prisma.user.upsert({
             where: { email: user.email },
             create: { ...userData, passwordHash: customerSeedHash ?? placeholderHash },
-            update: userData,
+            update: {},
         });
         if (customerSeedHash) {
             const result = await prisma.user.updateMany({
@@ -249,10 +249,11 @@ async function main() {
     let createdProducts = 0;
     let stockedProducts = 0;
 
+    // The database persists across deployments, so existing products (and admin edits to them) are never overwritten.
     for (const { images = [], ...product } of products) {
         const existing = await prisma.product.findFirst({ where: { name: product.name } });
         const productId = existing
-            ? (await prisma.product.update({ where: { productId: existing.productId }, data: product })).productId
+            ? existing.productId
             : (await prisma.product.create({ data: product })).productId;
         if (!existing) {
             createdProducts++;
@@ -272,8 +273,7 @@ async function main() {
             stockedProducts++;
         }
 
-        await prisma.productImage.deleteMany({ where: { productId } });
-        if (images.length > 0) {
+        if (images.length > 0 && (await prisma.productImage.count({ where: { productId } })) === 0) {
             await prisma.productImage.createMany({
                 data: images.map((url, position) => ({ productId, url, position, altText: product.name })),
             });
