@@ -34,6 +34,10 @@ stopping it takes prod down.
 - The `pgadmin` server admin is for operators only; apps never use it.
 - Heavy dev load, restarts and maintenance windows also affect prod.
 - Point-in-time restore restores the whole server to a new server.
+- Checkov findings CKV_AZURE_136 (geo-redundant backup), CKV2_AZURE_57
+  (private endpoint) and CKV2_AZURE_26 (Azure-services firewall rule) are
+  suppressed inline in [main.tf](main.tf) for these reasons. Remove the
+  suppressions when private networking is added.
 
 ## 1. Pre-flight
 
@@ -43,9 +47,10 @@ stopping it takes prod down.
    `server_name` in [shared.tfvars](shared.tfvars) if it is.
 3. The operator needs Contributor on the subscription (or the new resource
    group) and access to the `sedtfstate4644` state container. Creating the
-   delete lock in Terraform also needs Owner or User Access Administrator;
-   otherwise set `TF_VAR_create_delete_lock=false` and add the lock in the
-   portal (server > Locks > Add, type **Delete**).
+   delete lock needs Owner or User Access Administrator, which the team does
+   not have, so [shared.tfvars](shared.tfvars) sets `create_delete_lock = false`
+   and `prevent_destroy` is the safeguard. An Owner can add the lock in the
+   portal (server > Locks > Add, type **Delete**) or set it to `true` and apply.
 4. Generate three strong passwords in a password manager: server admin,
    `sed_dev` and `sed_prod`. Never commit them.
 

@@ -10,6 +10,8 @@ resource "azurerm_resource_group" "this" {
 }
 
 resource "azurerm_postgresql_flexible_server" "this" {
+  #checkov:skip=CKV_AZURE_136:Accepted: 7-day locally redundant PITR backups are enough for this project; geo-redundant backup adds cost. See README "Security trade-offs".
+  #checkov:skip=CKV2_AZURE_57:Accepted: Container Apps environments have no VNet, so a private endpoint is not reachable yet. TLS, per-environment roles and revoked PUBLIC CONNECT apply; private networking is later hardening.
   name                          = var.server_name
   resource_group_name           = azurerm_resource_group.this.name
   location                      = azurerm_resource_group.this.location
@@ -51,6 +53,7 @@ resource "azurerm_postgresql_flexible_server_database" "app" {
 
 # Same as the portal checkbox "Allow public access from any Azure service within Azure to this server".
 resource "azurerm_postgresql_flexible_server_firewall_rule" "azure_services" {
+  #checkov:skip=CKV2_AZURE_26:Accepted: Container Apps consumption egress IPs are not fixed, so the backends need the Azure-services rule (0.0.0.0) until VNet integration. See README "Security trade-offs".
   name             = "AllowAllAzureServicesAndResourcesWithinAzureIps"
   server_id        = azurerm_postgresql_flexible_server.this.id
   start_ip_address = "0.0.0.0"
