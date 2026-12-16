@@ -160,6 +160,7 @@ removes the sidecar, because removing it deletes the old data.
      > /tmp/prod-cutover.sql &&
    psql "host=psql-sed-shared.postgres.database.azure.com port=5432 dbname=sed_prod user=sed_prod sslmode=require" \
      -v ON_ERROR_STOP=1 --single-transaction -f /tmp/prod-cutover.sql
+   rm -f /tmp/prod-cutover.sql   # contains customer PII; delete even if the restore failed
    ```
 
    The dump includes `_prisma_migrations`, so the next `migrate deploy` does
