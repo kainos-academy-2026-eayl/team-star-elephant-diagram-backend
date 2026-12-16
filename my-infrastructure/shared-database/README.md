@@ -145,9 +145,11 @@ removes the sidecar, because removing it deletes the old data.
 
    ```sh
    read -s PGPASSWORD; export PGPASSWORD   # sed_prod role password
+   umask 077
    pg_dump -h /var/run/postgresql -U prod -d app_prod --no-owner --no-privileges \
-     | psql "host=psql-sed-shared.postgres.database.azure.com port=5432 dbname=sed_prod user=sed_prod sslmode=require" \
-            -v ON_ERROR_STOP=1 --single-transaction
+     > /tmp/prod-cutover.sql &&
+   psql "host=psql-sed-shared.postgres.database.azure.com port=5432 dbname=sed_prod user=sed_prod sslmode=require" \
+     -v ON_ERROR_STOP=1 --single-transaction -f /tmp/prod-cutover.sql
    ```
 
    The dump includes `_prisma_migrations`, so the next `migrate deploy` does
