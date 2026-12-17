@@ -179,6 +179,11 @@ resource "azurerm_container_app" "backend" {
         secret_name = "customer-seed-password"
       }
 
+      env {
+        name        = "ENTRA_CLIENT_SECRET"
+        secret_name = "entra-client-secret"
+      }
+
       dynamic "env" {
         for_each = var.backend_env
         content {
@@ -259,6 +264,12 @@ resource "azurerm_container_app" "backend" {
     key_vault_secret_id = "${azurerm_key_vault.app.vault_uri}secrets/customer-seed-password"
     identity            = azurerm_user_assigned_identity.app.id
   }
+
+  secret {
+    name                = "entra-client-secret"
+    key_vault_secret_id = "${azurerm_key_vault.app.vault_uri}secrets/entra-client-secret"
+    identity            = azurerm_user_assigned_identity.app.id
+  }
 }
 
 resource "azurerm_container_app" "frontend" {
@@ -304,6 +315,11 @@ resource "azurerm_container_app" "frontend" {
       env {
         name  = "API_BASE_URL"
         value = "https://${local.backend_app_name}.internal.${azurerm_container_app_environment.app.default_domain}"
+      }
+
+      env {
+        name  = "PUBLIC_ORIGIN"
+        value = "https://${local.frontend_app_name}.${azurerm_container_app_environment.app.default_domain}"
       }
 
       dynamic "env" {
