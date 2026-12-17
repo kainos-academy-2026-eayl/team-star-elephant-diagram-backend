@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { after, before, test } from 'node:test'
+import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import './helpers/authEnvironment.mjs'
 import { createApp } from '../src/app.ts'
+import {
+  AdminSsoError,
+  AdminSsoService,
+  defaultEntraIdTokenVerifier,
+} from '../src/services/adminSsoService.ts'
 import { memoryRefreshSessions } from './helpers/refreshSessions.mjs'
 
 process.env.JWT_SECRET = 'test-secret-key-at-least-32-characters-long-for-security'
@@ -266,5 +273,134 @@ test('POST /admin/sso/exchange returns 500 on repository failure', async () => {
     assert.equal(response.status, 500)
   } finally {
     failLookup = false
+  }
+})
+
+test('AdminSsoService fails closed when allowedRedirectOrigins is empty and accepts v2 acrs MFA proof when requiredAcr is configured', async () => {
+  const emptyAllowlist = new AdminSsoService(
+    { authenticateSso: async () => null },
+    {
+      tenantId: TENANT_ID,
+      clientId: 'test-client-id',
+      clientSecret: 'test-client-secret',
+      allowedRedirectOrigins: [],
+    },
+    'admin-sso-state-secret-at-least-32-bytes',
+  )
+  assert.throws(
+    () => emptyAllowlist.startLogin({ redirectUri: 'https://unapproved.example/admin/sso/callback' }),
+    (err) => err instanceof AdminSsoError && err.reason === 'invalid_redirect' && err.status === 400,
+  )
+
+  const acrSso = new AdminSsoService(
+    {
+      authenticateSso: async () => ({
+        adminId: 1,
+        forename: 'Test',
+        surname: 'Admin',
+        email: 'admin@example.com',
+        role: 'Admin',
+        dashboard: 'admin',
+      }),
+    },
+    {
+      tenantId: TENANT_ID,
+      clientId: 'test-client-id',
+      clientSecret: 'test-client-secret',
+      allowedRedirectOrigins: ['https://shop.example'],
+      requiredAcr: 'c1',
+    },
+    'admin-sso-state-secret-at-least-32-bytes',
+    async () => ({ idToken: 'v2-token' }),
+    async ({ expectedNonce }) => ({
+      tid: TENANT_ID,
+      oid: oidByEmail['admin@example.com'],
+      nonce: expectedNonce,
+      acrs: ['c1'],
+    }),
+  )
+  const started = acrSso.startLogin({ redirectUri: REDIRECT_URI })
+  const state = new URL(started.authorizationUrl).searchParams.get('state')
+  assert.deepEqual(JSON.parse(new URL(started.authorizationUrl).searchParams.get('claims')), {
+    id_token: { acrs: { essential: true, value: 'c1' } },
+  })
+  const completed = await acrSso.completeLogin({
+    code: 'auth-code',
+    state,
+    stateToken: started.stateToken,
+  })
+  assert.equal(completed.admin.role, 'Admin')
+})
+
+test('defaultEntraIdTokenVerifier validates RS256 signatures, issuer, audience, expiry and nonce against JWKS', async () => {
+  const { publicKey, privateKey } = await generateKeyPair('RS256')
+  const { privateKey: wrongKey } = await generateKeyPair('RS256')
+  const jwk = { ...(await exportJWK(publicKey)), kid: 'test-key-1', use: 'sig', alg: 'RS256' }
+  const jwksServer = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ keys: [jwk] }))
+  }).listen(0, '127.0.0.1')
+  await once(jwksServer, 'listening')
+  const jwksUri = `http://127.0.0.1:${jwksServer.address().port}/keys`
+  const config = {
+    tenantId: TENANT_ID,
+    clientId: 'test-client-id',
+    clientSecret: 'test-client-secret',
+    allowedRedirectOrigins: ['https://shop.example'],
+  }
+  const nowMs = Date.now()
+  const nowSec = Math.floor(nowMs / 1000)
+
+  const sign = (claims, key = privateKey) =>
+    new SignJWT(claims)
+      .setProtectedHeader({ alg: 'RS256', kid: 'test-key-1' })
+      .sign(key)
+
+  const baseClaims = {
+    iss: `https://login.microsoftonline.com/${TENANT_ID}/v2.0`,
+    aud: 'test-client-id',
+    sub: 'subject-1',
+    tid: TENANT_ID,
+    oid: oidByEmail['admin@example.com'],
+    nonce: 'expected-nonce',
+    acrs: ['c1'],
+    amr: ['pwd', 'mfa'],
+    iat: nowSec - 10,
+    exp: nowSec + 300,
+  }
+
+  try {
+    const valid = await defaultEntraIdTokenVerifier({
+      config,
+      idToken: await sign(baseClaims),
+      expectedNonce: 'expected-nonce',
+      nowMs,
+      jwksUri,
+    })
+    assert.equal(valid.oid, oidByEmail['admin@example.com'])
+    assert.deepEqual(valid.acrs, ['c1'])
+
+    for (const [label, token] of [
+      ['wrong signature', await sign(baseClaims, wrongKey)],
+      ['wrong issuer', await sign({ ...baseClaims, iss: 'https://login.microsoftonline.com/other/v2.0' })],
+      ['wrong audience', await sign({ ...baseClaims, aud: 'other-client' })],
+      ['expired', await sign({ ...baseClaims, exp: nowSec - 60 })],
+      ['wrong nonce', await sign({ ...baseClaims, nonce: 'wrong-nonce' })],
+    ]) {
+      await assert.rejects(
+        () =>
+          defaultEntraIdTokenVerifier({
+            config,
+            idToken: token,
+            expectedNonce: 'expected-nonce',
+            nowMs,
+            jwksUri,
+          }),
+        (err) => err instanceof AdminSsoError && err.reason === 'sso_failed' && err.status === 401,
+        label,
+      )
+    }
+  } finally {
+    await new Promise((resolve) => jwksServer.close(resolve))
   }
 })

@@ -62,6 +62,7 @@ export type EntraIdTokenVerifier = (input: {
 	idToken: string;
 	expectedNonce: string;
 	nowMs: number;
+	jwksUri?: string;
 }) => Promise<EntraVerifiedClaims>;
 
 interface StatePayload {
@@ -213,13 +214,11 @@ export async function defaultEntraCodeExchanger({
 
 const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
-function getTenantJwks(tenantId: string) {
-	let jwks = jwksCache.get(tenantId);
+function getTenantJwks(jwksUri: string) {
+	let jwks = jwksCache.get(jwksUri);
 	if (!jwks) {
-		jwks = createRemoteJWKSet(
-			new URL(`https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/discovery/v2.0/keys`),
-		);
-		jwksCache.set(tenantId, jwks);
+		jwks = createRemoteJWKSet(new URL(jwksUri));
+		jwksCache.set(jwksUri, jwks);
 	}
 	return jwks;
 }
@@ -229,11 +228,12 @@ export async function defaultEntraIdTokenVerifier({
 	idToken,
 	expectedNonce,
 	nowMs,
+	jwksUri = `https://login.microsoftonline.com/${encodeURIComponent(config.tenantId)}/discovery/v2.0/keys`,
 }: Parameters<EntraIdTokenVerifier>[0]): Promise<EntraVerifiedClaims> {
 	const issuer = `https://login.microsoftonline.com/${config.tenantId}/v2.0`;
 	let payload: JWTPayload;
 	try {
-		const verified = await jwtVerify(idToken, getTenantJwks(config.tenantId), {
+		const verified = await jwtVerify(idToken, getTenantJwks(jwksUri), {
 			issuer,
 			audience: config.clientId,
 			algorithms: ['RS256'],
@@ -332,12 +332,12 @@ export class AdminSsoService {
 		authorizeUrl.searchParams.set('nonce', nonce);
 		authorizeUrl.searchParams.set('code_challenge', codeChallenge);
 		authorizeUrl.searchParams.set('code_challenge_method', 'S256');
-		// Request MFA proof in the ID token's amr claim (and optional auth context when configured).
-		const idTokenClaims: Record<string, { essential?: boolean; value?: string }> = {
-			amr: { essential: true },
-		};
+		// Request v2.0 MFA proof: Conditional Access auth context (acrs) when configured, plus amr when emitted.
+		const idTokenClaims: Record<string, { essential?: boolean; value?: string }> = {};
 		if (config.requiredAcr) {
 			idTokenClaims.acrs = { essential: true, value: config.requiredAcr };
+		} else {
+			idTokenClaims.amr = { essential: true };
 		}
 		authorizeUrl.searchParams.set('claims', JSON.stringify({ id_token: idTokenClaims }));
 
@@ -400,15 +400,7 @@ export class AdminSsoService {
 	}
 
 	private assertMfaCompleted(claims: EntraVerifiedClaims, config: AdminSsoConfig): void {
-		const amrValues = (claims.amr ?? []).map((value) => value.toLowerCase());
-		const hasMfaAmr = amrValues.some((value) => MFA_AMR_VALUES.has(value));
-		if (!hasMfaAmr) {
-			throw new AdminSsoError(
-				'mfa_required',
-				'Multi-factor authentication is required for staff sign-in.',
-				403,
-			);
-		}
+		// In Entra v2.0 tokens, Conditional Access Authentication Context (acrs) is the primary MFA proof.
 		if (config.requiredAcr) {
 			const hasAcr =
 				claims.acr === config.requiredAcr ||
@@ -420,6 +412,16 @@ export class AdminSsoService {
 					403,
 				);
 			}
+			return;
+		}
+		const amrValues = (claims.amr ?? []).map((value) => value.toLowerCase());
+		const hasMfaAmr = amrValues.some((value) => MFA_AMR_VALUES.has(value));
+		if (!hasMfaAmr) {
+			throw new AdminSsoError(
+				'mfa_required',
+				'Multi-factor authentication is required for staff sign-in.',
+				403,
+			);
 		}
 	}
 
@@ -451,10 +453,7 @@ export class AdminSsoService {
 		) {
 			throw new AdminSsoError('invalid_redirect', 'Invalid SSO redirect URI.', 400);
 		}
-		if (
-			config.allowedRedirectOrigins.length > 0 &&
-			!config.allowedRedirectOrigins.includes(parsed.origin)
-		) {
+		if (!config.allowedRedirectOrigins.includes(parsed.origin)) {
 			throw new AdminSsoError('invalid_redirect', 'SSO redirect origin is not allowed.', 400);
 		}
 		return parsed.toString();

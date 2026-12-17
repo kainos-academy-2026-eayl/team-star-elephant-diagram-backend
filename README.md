@@ -916,12 +916,20 @@ permanently rejected with HTTP `403`.
     10-minute `stateToken`.
   - `POST /admin/sso/exchange` verifies `stateToken`, exchanges the authorization
     code with PKCE, validates the Entra ID token signature/issuer/audience/nonce
-    against the tenant JWKS, enforces MFA (`amr` contains `"mfa"` or
-    `"multipleauthn"`, plus optional `ENTRA_REQUIRED_ACR`), resolves the mapped
-    `AdminUser`, and issues standard admin access + refresh credentials.
-- **Configuration:** Set `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, and
-  `ENTRA_CLIENT_SECRET` (plus optional `ENTRA_ALLOWED_REDIRECT_ORIGINS` and
-  `ENTRA_REQUIRED_ACR`). If unconfigured, SSO endpoints fail closed with `503`.
+    against the tenant JWKS, enforces MFA (requiring `acrs`/`acr` to match
+    `ENTRA_REQUIRED_ACR` when configured — recommended for Entra v2.0 tokens via
+    Conditional Access Authentication Context — or `amr` containing `"mfa"` /
+    `"multipleauthn"`), resolves the mapped `AdminUser`, and issues standard
+    admin access + refresh credentials.
+- **Session cutover:** The `AdminSsoIdentity` migration revokes pre-existing
+  password-authenticated admin `RefreshSession` rows so staff must sign in via
+  SSO + MFA; customer sessions are untouched.
+- **Configuration:** Set `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`,
+  `ENTRA_CLIENT_SECRET`, and `FRONTEND_BASE_URL` (or
+  `ENTRA_ALLOWED_REDIRECT_ORIGINS`; an empty allowlist fails closed). Set
+  `ENTRA_REQUIRED_ACR` to an MFA-backed Conditional Access authentication
+  context ID (e.g. `c1`) for Entra v2.0 deployments. If SSO is unconfigured,
+  SSO endpoints fail closed with `503`.
 
 ### Customer optional MFA (KAN-46)
 
