@@ -32,12 +32,16 @@ export class AdminSsoError extends Error {
 	}
 }
 
+const DEFAULT_ENTRA_AUTHORITY = 'https://login.microsoftonline.com';
+
 export interface AdminSsoConfig {
 	tenantId: string;
 	clientId: string;
 	clientSecret: string;
 	allowedRedirectOrigins: string[];
 	requiredAcr?: string;
+	// Non-production loopback override only (for automated E2E against a local OIDC/JWKS server).
+	authorityBaseUrl?: string;
 }
 
 export interface EntraVerifiedClaims {
@@ -74,6 +78,27 @@ interface StatePayload {
 	exp: number;
 }
 
+function resolveAuthorityBaseUrl(raw?: string): string {
+	const trimmed = raw?.trim();
+	if (!trimmed) return DEFAULT_ENTRA_AUTHORITY;
+	if (process.env.NODE_ENV === 'production') {
+		throw new Error('ENTRA_AUTHORITY_URL override is not permitted in production');
+	}
+	const parsed = new URL(trimmed);
+	if (
+		parsed.protocol !== 'http:' ||
+		!['localhost', '127.0.0.1'].includes(parsed.hostname) ||
+		parsed.username ||
+		parsed.password ||
+		parsed.pathname !== '/' ||
+		parsed.search ||
+		parsed.hash
+	) {
+		throw new Error('ENTRA_AUTHORITY_URL must be a local loopback HTTP origin');
+	}
+	return parsed.origin;
+}
+
 export function loadAdminSsoConfigFromEnv(): AdminSsoConfig | null {
 	const tenantId = process.env.ENTRA_TENANT_ID?.trim();
 	const clientId = process.env.ENTRA_CLIENT_ID?.trim();
@@ -94,11 +119,13 @@ export function loadAdminSsoConfigFromEnv(): AdminSsoConfig | null {
 		.filter(Boolean)
 		.map((origin) => new URL(origin).origin);
 	const requiredAcr = process.env.ENTRA_REQUIRED_ACR?.trim();
+	const authorityBaseUrl = resolveAuthorityBaseUrl(process.env.ENTRA_AUTHORITY_URL);
 	return {
 		tenantId: tenantId.toLowerCase(),
 		clientId,
 		clientSecret,
 		allowedRedirectOrigins,
+		authorityBaseUrl,
 		...(requiredAcr ? { requiredAcr } : {}),
 	};
 }
@@ -186,7 +213,8 @@ export async function defaultEntraCodeExchanger({
 	codeVerifier,
 	redirectUri,
 }: Parameters<EntraCodeExchanger>[0]): Promise<{ idToken: string }> {
-	const tokenUrl = `https://login.microsoftonline.com/${encodeURIComponent(config.tenantId)}/oauth2/v2.0/token`;
+	const authority = config.authorityBaseUrl ?? DEFAULT_ENTRA_AUTHORITY;
+	const tokenUrl = `${authority}/${encodeURIComponent(config.tenantId)}/oauth2/v2.0/token`;
 	const body = new URLSearchParams({
 		client_id: config.clientId,
 		client_secret: config.clientSecret,
@@ -228,12 +256,15 @@ export async function defaultEntraIdTokenVerifier({
 	idToken,
 	expectedNonce,
 	nowMs,
-	jwksUri = `https://login.microsoftonline.com/${encodeURIComponent(config.tenantId)}/discovery/v2.0/keys`,
+	jwksUri,
 }: Parameters<EntraIdTokenVerifier>[0]): Promise<EntraVerifiedClaims> {
-	const issuer = `https://login.microsoftonline.com/${config.tenantId}/v2.0`;
+	const authority = config.authorityBaseUrl ?? DEFAULT_ENTRA_AUTHORITY;
+	const effectiveJwksUri =
+		jwksUri ?? `${authority}/${encodeURIComponent(config.tenantId)}/discovery/v2.0/keys`;
+	const issuer = `${authority}/${config.tenantId}/v2.0`;
 	let payload: JWTPayload;
 	try {
-		const verified = await jwtVerify(idToken, getTenantJwks(jwksUri), {
+		const verified = await jwtVerify(idToken, getTenantJwks(effectiveJwksUri), {
 			issuer,
 			audience: config.clientId,
 			algorithms: ['RS256'],
@@ -320,8 +351,9 @@ export class AdminSsoService {
 			this.stateKey,
 		);
 
+		const authority = config.authorityBaseUrl ?? DEFAULT_ENTRA_AUTHORITY;
 		const authorizeUrl = new URL(
-			`https://login.microsoftonline.com/${encodeURIComponent(config.tenantId)}/oauth2/v2.0/authorize`,
+			`${authority}/${encodeURIComponent(config.tenantId)}/oauth2/v2.0/authorize`,
 		);
 		authorizeUrl.searchParams.set('client_id', config.clientId);
 		authorizeUrl.searchParams.set('response_type', 'code');
