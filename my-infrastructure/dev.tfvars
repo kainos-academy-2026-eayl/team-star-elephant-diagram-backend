@@ -1,2 +1,2 @@
 environment         = "dev"
-use_shared_database = false
+use_shared_database = true
