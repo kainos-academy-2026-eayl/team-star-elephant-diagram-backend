@@ -184,7 +184,9 @@ plans only) and `FRONTEND_IMAGE_TAG` can still be set to pin or override a speci
 tag if needed; leave them unset/empty for automatic resolution. If set, provide
 tags only, not full image URLs. Each backend deployment applies both resolved
 tags, and changing the backend image can replace its replica and erase the
-PostgreSQL sidecar's ephemeral data.
+PostgreSQL sidecar's ephemeral data (until that environment sets
+`use_shared_database = true`; see
+[shared-database](my-infrastructure/shared-database/README.md)).
 
 For local Terraform commands, provide the same values through
 `TF_VAR_backend_image_tag` and `TF_VAR_frontend_image_tag` (or Terraform's
@@ -304,7 +306,8 @@ Approve within that window or start a fresh run. The job summary also exposes
 non-redacted plan output to repository readers; do not put secrets in ordinary
 Terraform values or outputs. Applying production changes can replace the
 PostgreSQL sidecar and erase its ephemeral data; arrange a backup before
-approval.
+approval. This stops applying once prod has completed the
+[shared database cutover](my-infrastructure/shared-database/README.md#5-prod-cutover-copy-data).
 
 From this backend directory, build the [Dockerfile](Dockerfile):
 
@@ -487,6 +490,16 @@ currently has no VNet/private endpoint setup for private Key Vault traffic,
 and the sidecar database is ephemeral rather than a managed, persistent
 database service.
 
+The first part of the remediation below is in progress: a shared Azure
+Database for PostgreSQL Flexible Server with separate `sed_dev` and `sed_prod`
+databases and roles, defined in
+[my-infrastructure/shared-database](my-infrastructure/shared-database/README.md).
+Each environment keeps its sidecar until `use_shared_database = true` is set
+in its tfvars file, which must follow that README's cutover order (prod data
+is copied first). This shared server uses public access with the
+"Allow Azure services" rule and password roles, not private networking or
+Microsoft Entra authentication.
+
 Remediation plan:
 
 1. Replace the PostgreSQL sidecar with Azure Database for PostgreSQL Flexible
@@ -561,9 +574,13 @@ same-site paths such as `/images/TeamB-tshirt-front.png`, served by the frontend
 from `src/pages/images`; each product lists all of its views (front, back,
 detail) as gallery images, with the first used as the main image.
 
-Products are matched by name: new products are created, and existing products
-with the same name are updated and have their gallery images replaced. Products
-not in the seed are left unchanged. The existing user seed is preserved.
+Products are matched by name: missing products are created and existing
+products are left unchanged, including their gallery images, so admin edits
+survive restarts. Gallery images are only added to products that have none.
+Existing seeded customers are likewise never overwritten; only placeholder
+password hashes are initialised when `CUSTOMER_SEED_PASSWORD` is set.
+To pick up changed seed values for an existing product, update it in the admin
+pages or the database. Products not in the seed are left unchanged.
 
 The seed also creates the fictional supplier "Elephant Wholesale Ltd"
 ([prisma/suppliers.ts](prisma/suppliers.ts)) and links every seeded product to

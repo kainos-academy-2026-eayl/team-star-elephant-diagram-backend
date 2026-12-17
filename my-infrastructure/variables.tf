@@ -58,6 +58,13 @@ variable "environment" {
   }
 }
 
+variable "use_shared_database" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "Remove the PostgreSQL sidecar and rely on the Key Vault database-url pointing at the shared Flexible Server. Only enable after that environment's cutover steps in the README."
+}
+
 variable "backend_min_replicas" {
   type     = number
   default  = 1
