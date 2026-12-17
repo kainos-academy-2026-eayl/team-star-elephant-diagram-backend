@@ -10,6 +10,7 @@ export interface MfaSetupRecord {
 	maxAttempts: number;
 	expiresAt: Date;
 	lastSentAt: Date | null;
+	createdAt?: Date;
 }
 
 export interface MfaLoginChallengeRecord {
@@ -31,14 +32,27 @@ export interface AttemptFailureResult {
 	exhausted: boolean;
 }
 
+export type ResendUpdateResult = 'updated' | 'cooldown' | 'invalid';
+
 export interface MfaRepository {
 	upsertSetup(setup: MfaSetupRecord): Promise<void>;
+	claimEmailSetup(setup: MfaSetupRecord, cooldownBefore: Date, now: Date): Promise<boolean>;
 	findSetup(userId: number): Promise<MfaSetupRecord | null>;
 	deleteSetup(userId: number): Promise<void>;
+	deleteSetupIfMatch(input: {
+		userId: number;
+		method: MfaMethod;
+		codeHash: string | null;
+		lastSentAt: Date | null;
+	}): Promise<void>;
 	recordSetupFailure(userId: number, now: Date): Promise<AttemptFailureResult | null>;
 	enableMfaFromSetup(input: {
 		userId: number;
 		method: MfaMethod;
+		expectedTotpSecretEncrypted: string | null;
+		expectedCodeHash: string | null;
+		expectedLastSentAt: Date | null;
+		expectedCreatedAt?: Date;
 		totpSecretEncrypted: string | null;
 		lastTotpStep: number | null;
 		recoveryCodeHashes: string[];
@@ -49,14 +63,20 @@ export interface MfaRepository {
 	createLoginChallenge(challenge: MfaLoginChallengeRecord): Promise<void>;
 	findLoginChallenge(challengeId: string): Promise<MfaLoginChallengeRecord | null>;
 	deleteLoginChallenge(challengeId: string): Promise<void>;
+	clearLoginChallengeCode(input: {
+		challengeId: string;
+		userId: number;
+		expectedCodeHash: string;
+	}): Promise<void>;
 	updateLoginChallengeCode(input: {
 		challengeId: string;
 		userId: number;
 		codeHash: string;
 		codeExpiresAt: Date;
 		lastSentAt: Date;
+		cooldownBefore: Date;
 		now: Date;
-	}): Promise<boolean>;
+	}): Promise<ResendUpdateResult>;
 	recordLoginFailure(
 		challengeId: string,
 		userId: number,
@@ -67,6 +87,7 @@ export interface MfaRepository {
 		userId: number;
 		now: Date;
 		totpStep?: number;
+		emailCodeHash?: string;
 		recoveryCodeHash?: string;
 	}): Promise<boolean>;
 }
@@ -75,6 +96,7 @@ class AtomicClaimFailedError extends Error {}
 
 export const prismaMfaRepository: MfaRepository = {
 	async upsertSetup(setup) {
+		const createdAt = setup.createdAt ?? new Date();
 		await prisma.mfaSetup.upsert({
 			where: { userId: setup.userId },
 			create: {
@@ -86,6 +108,7 @@ export const prismaMfaRepository: MfaRepository = {
 				maxAttempts: setup.maxAttempts,
 				expiresAt: setup.expiresAt,
 				lastSentAt: setup.lastSentAt,
+				createdAt,
 			},
 			update: {
 				method: setup.method,
@@ -95,8 +118,56 @@ export const prismaMfaRepository: MfaRepository = {
 				maxAttempts: setup.maxAttempts,
 				expiresAt: setup.expiresAt,
 				lastSentAt: setup.lastSentAt,
-				createdAt: new Date(),
+				createdAt,
 			},
+		});
+	},
+
+	claimEmailSetup(setup, cooldownBefore, now) {
+		return prisma.$transaction(async (tx) => {
+			// Lock the user row to serialize concurrent email setup requests even when no MfaSetup row exists yet.
+			const locked = await tx.$queryRaw<{ userId: number }[]>`
+				SELECT "userId" FROM "User" WHERE "userId" = ${setup.userId} FOR UPDATE
+			`;
+			if (locked.length === 0) return false;
+			const existing = await tx.mfaSetup.findUnique({
+				where: { userId: setup.userId },
+				select: { method: true, expiresAt: true, lastSentAt: true },
+			});
+			if (
+				existing?.method === 'EMAIL' &&
+				existing.expiresAt > now &&
+				existing.lastSentAt &&
+				existing.lastSentAt > cooldownBefore
+			) {
+				return false;
+			}
+			const createdAt = setup.createdAt ?? now;
+			await tx.mfaSetup.upsert({
+				where: { userId: setup.userId },
+				create: {
+					userId: setup.userId,
+					method: setup.method,
+					totpSecretEncrypted: setup.totpSecretEncrypted,
+					codeHash: setup.codeHash,
+					attempts: setup.attempts,
+					maxAttempts: setup.maxAttempts,
+					expiresAt: setup.expiresAt,
+					lastSentAt: setup.lastSentAt,
+					createdAt,
+				},
+				update: {
+					method: setup.method,
+					totpSecretEncrypted: setup.totpSecretEncrypted,
+					codeHash: setup.codeHash,
+					attempts: setup.attempts,
+					maxAttempts: setup.maxAttempts,
+					expiresAt: setup.expiresAt,
+					lastSentAt: setup.lastSentAt,
+					createdAt,
+				},
+			});
+			return true;
 		});
 	},
 
@@ -112,12 +183,19 @@ export const prismaMfaRepository: MfaRepository = {
 				maxAttempts: true,
 				expiresAt: true,
 				lastSentAt: true,
+				createdAt: true,
 			},
 		});
 	},
 
 	async deleteSetup(userId) {
 		await prisma.mfaSetup.deleteMany({ where: { userId } });
+	},
+
+	async deleteSetupIfMatch({ userId, method, codeHash, lastSentAt }) {
+		await prisma.mfaSetup.deleteMany({
+			where: { userId, method, codeHash, lastSentAt },
+		});
 	},
 
 	recordSetupFailure(userId, now) {
@@ -147,6 +225,10 @@ export const prismaMfaRepository: MfaRepository = {
 	async enableMfaFromSetup({
 		userId,
 		method,
+		expectedTotpSecretEncrypted,
+		expectedCodeHash,
+		expectedLastSentAt,
+		expectedCreatedAt,
 		totpSecretEncrypted,
 		lastTotpStep,
 		recoveryCodeHashes,
@@ -170,6 +252,10 @@ export const prismaMfaRepository: MfaRepository = {
 					where: {
 						userId,
 						method,
+						totpSecretEncrypted: expectedTotpSecretEncrypted,
+						codeHash: expectedCodeHash,
+						lastSentAt: expectedLastSentAt,
+						...(expectedCreatedAt ? { createdAt: expectedCreatedAt } : {}),
 						expiresAt: { gt: now },
 						attempts: { lt: setup.maxAttempts },
 					},
@@ -271,31 +357,86 @@ export const prismaMfaRepository: MfaRepository = {
 		await prisma.mfaLoginChallenge.deleteMany({ where: { id: challengeId } });
 	},
 
+	async clearLoginChallengeCode({ challengeId, userId, expectedCodeHash }) {
+		await prisma.mfaLoginChallenge.updateMany({
+			where: {
+				id: challengeId,
+				userId,
+				codeHash: expectedCodeHash,
+				consumedAt: null,
+			},
+			data: { codeHash: null, codeExpiresAt: null, lastSentAt: null },
+		});
+	},
+
 	async updateLoginChallengeCode({
 		challengeId,
 		userId,
 		codeHash,
 		codeExpiresAt,
 		lastSentAt,
+		cooldownBefore,
 		now,
 	}) {
-		const existing = await prisma.mfaLoginChallenge.findUnique({
-			where: { id: challengeId },
-			select: { maxAttempts: true },
+		return prisma.$transaction(async (tx) => {
+			const existing = await tx.mfaLoginChallenge.findUnique({
+				where: { id: challengeId },
+				select: {
+					userId: true,
+					method: true,
+					consumedAt: true,
+					expiresAt: true,
+					attempts: true,
+					maxAttempts: true,
+				},
+			});
+			if (
+				!existing ||
+				existing.userId !== userId ||
+				existing.method !== 'EMAIL' ||
+				existing.consumedAt !== null ||
+				existing.expiresAt <= now ||
+				existing.attempts >= existing.maxAttempts
+			) {
+				return 'invalid';
+			}
+			const { count } = await tx.mfaLoginChallenge.updateMany({
+				where: {
+					id: challengeId,
+					userId,
+					method: 'EMAIL',
+					consumedAt: null,
+					expiresAt: { gt: now },
+					attempts: { lt: existing.maxAttempts },
+					OR: [{ lastSentAt: null }, { lastSentAt: { lte: cooldownBefore } }],
+				},
+				data: { codeHash, codeExpiresAt, lastSentAt },
+			});
+			if (count === 1) return 'updated';
+
+			const current = await tx.mfaLoginChallenge.findUnique({
+				where: { id: challengeId },
+				select: {
+					userId: true,
+					method: true,
+					consumedAt: true,
+					expiresAt: true,
+					attempts: true,
+					maxAttempts: true,
+				},
+			});
+			if (
+				current &&
+				current.userId === userId &&
+				current.method === 'EMAIL' &&
+				current.consumedAt === null &&
+				current.expiresAt > now &&
+				current.attempts < current.maxAttempts
+			) {
+				return 'cooldown';
+			}
+			return 'invalid';
 		});
-		if (!existing) return false;
-		const { count } = await prisma.mfaLoginChallenge.updateMany({
-			where: {
-				id: challengeId,
-				userId,
-				method: 'EMAIL',
-				consumedAt: null,
-				expiresAt: { gt: now },
-				attempts: { lt: existing.maxAttempts },
-			},
-			data: { codeHash, codeExpiresAt, lastSentAt },
-		});
-		return count === 1;
 	},
 
 	recordLoginFailure(challengeId, userId, now) {
@@ -325,7 +466,14 @@ export const prismaMfaRepository: MfaRepository = {
 		});
 	},
 
-	async completeLoginChallenge({ challengeId, userId, now, totpStep, recoveryCodeHash }) {
+	async completeLoginChallenge({
+		challengeId,
+		userId,
+		now,
+		totpStep,
+		emailCodeHash,
+		recoveryCodeHash,
+	}) {
 		try {
 			return await prisma.$transaction(async (tx) => {
 				const existing = await tx.mfaLoginChallenge.findUnique({
@@ -341,6 +489,13 @@ export const prismaMfaRepository: MfaRepository = {
 						consumedAt: null,
 						expiresAt: { gt: now },
 						attempts: { lt: existing.maxAttempts },
+						...(emailCodeHash !== undefined
+							? {
+									method: 'EMAIL',
+									codeHash: emailCodeHash,
+									codeExpiresAt: { gt: now },
+								}
+							: {}),
 					},
 					data: { consumedAt: now },
 				});

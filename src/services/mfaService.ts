@@ -103,6 +103,7 @@ export interface MfaLoginChallengeResult {
 	method: MfaMethod;
 	challengeToken: string;
 	expiresIn: number;
+	deliveryUnavailable?: boolean;
 }
 
 export class MfaService {
@@ -136,9 +137,10 @@ export class MfaService {
 		if (user.mfaEnabled) {
 			throw new MfaAlreadyEnabledError();
 		}
+		const nowMs = this.now();
 		const totpSecret = generateTotpSecret();
 		const encrypted = encryptMfaSecret(totpSecret, this.secret);
-		const expiresAt = new Date(this.now() + TOTP_SETUP_TTL_MS);
+		const expiresAt = new Date(nowMs + TOTP_SETUP_TTL_MS);
 
 		await this.mfaRepository.upsertSetup({
 			userId: user.userId,
@@ -149,6 +151,7 @@ export class MfaService {
 			maxAttempts: MFA_MAX_ATTEMPTS,
 			expiresAt,
 			lastSentAt: null,
+			createdAt: new Date(nowMs),
 		});
 
 		return {
@@ -167,31 +170,31 @@ export class MfaService {
 			throw new MfaUnavailableError();
 		}
 		const nowMs = this.now();
-		const existing = await this.mfaRepository.findSetup(user.userId);
-		if (
-			existing?.method === 'EMAIL' &&
-			existing.lastSentAt &&
-			existing.expiresAt.getTime() > nowMs &&
-			nowMs - existing.lastSentAt.getTime() < EMAIL_RESEND_COOLDOWN_MS
-		) {
-			throw new MfaResendCooldownError();
-		}
+		const nowDate = new Date(nowMs);
+		const cooldownBefore = new Date(nowMs - EMAIL_RESEND_COOLDOWN_MS);
 
 		const code = generateEmailOtpCode();
 		const codeHash = hashMfaCode(`setup:${user.userId}`, code, this.secret);
-		const nowDate = new Date(nowMs);
 		const expiresAt = new Date(nowMs + EMAIL_OTP_TTL_MS);
 
-		await this.mfaRepository.upsertSetup({
-			userId: user.userId,
-			method: 'EMAIL',
-			totpSecretEncrypted: null,
-			codeHash,
-			attempts: 0,
-			maxAttempts: MFA_MAX_ATTEMPTS,
-			expiresAt,
-			lastSentAt: nowDate,
-		});
+		const claimed = await this.mfaRepository.claimEmailSetup(
+			{
+				userId: user.userId,
+				method: 'EMAIL',
+				totpSecretEncrypted: null,
+				codeHash,
+				attempts: 0,
+				maxAttempts: MFA_MAX_ATTEMPTS,
+				expiresAt,
+				lastSentAt: nowDate,
+				createdAt: nowDate,
+			},
+			cooldownBefore,
+			nowDate,
+		);
+		if (!claimed) {
+			throw new MfaResendCooldownError();
+		}
 
 		try {
 			await this.deliverEmail({
@@ -201,7 +204,12 @@ export class MfaService {
 				expiresMinutes: Math.round(EMAIL_OTP_TTL_MS / 60_000),
 			});
 		} catch (error) {
-			await this.mfaRepository.deleteSetup(user.userId);
+			await this.mfaRepository.deleteSetupIfMatch({
+				userId: user.userId,
+				method: 'EMAIL',
+				codeHash,
+				lastSentAt: nowDate,
+			});
 			throw error;
 		}
 
@@ -269,6 +277,10 @@ export class MfaService {
 		const enabled = await this.mfaRepository.enableMfaFromSetup({
 			userId: user.userId,
 			method: setup.method,
+			expectedTotpSecretEncrypted: setup.totpSecretEncrypted,
+			expectedCodeHash: setup.codeHash,
+			expectedLastSentAt: setup.lastSentAt,
+			...(setup.createdAt ? { expectedCreatedAt: setup.createdAt } : {}),
 			totpSecretEncrypted: setup.method === 'TOTP' ? setup.totpSecretEncrypted : null,
 			lastTotpStep: matchedTotpStep,
 			recoveryCodeHashes,
@@ -276,7 +288,7 @@ export class MfaService {
 		});
 		if (!enabled) {
 			throw new MfaSetupInvalidError(
-				'Your MFA setup session has expired. Please start setup again.',
+				'Your MFA setup session was replaced or has expired. Please start setup again.',
 				true,
 			);
 		}
@@ -309,10 +321,6 @@ export class MfaService {
 			throw new Error('Cannot create MFA login challenge for an account without MFA');
 		}
 		const method = user.mfaMethod;
-		if (method === 'EMAIL' && !this.deliverEmail) {
-			throw new MfaUnavailableError();
-		}
-
 		const nowMs = this.now();
 		const nowDate = new Date(nowMs);
 		const challengeId = randomUUID();
@@ -322,12 +330,17 @@ export class MfaService {
 		let codeHash: string | null = null;
 		let codeExpiresAt: Date | null = null;
 		let lastSentAt: Date | null = null;
+		let deliveryUnavailable = false;
 
 		if (method === 'EMAIL') {
-			emailCode = generateEmailOtpCode();
-			codeHash = hashMfaCode(`login:${user.userId}:${challengeId}`, emailCode, this.secret);
-			codeExpiresAt = new Date(nowMs + EMAIL_OTP_TTL_MS);
-			lastSentAt = nowDate;
+			if (this.deliverEmail) {
+				emailCode = generateEmailOtpCode();
+				codeHash = hashMfaCode(`login:${user.userId}:${challengeId}`, emailCode, this.secret);
+				codeExpiresAt = new Date(nowMs + EMAIL_OTP_TTL_MS);
+				lastSentAt = nowDate;
+			} else {
+				deliveryUnavailable = true;
+			}
 		}
 
 		await this.mfaRepository.createLoginChallenge({
@@ -343,7 +356,7 @@ export class MfaService {
 			consumedAt: null,
 		});
 
-		if (method === 'EMAIL' && emailCode && this.deliverEmail) {
+		if (method === 'EMAIL' && emailCode && codeHash && this.deliverEmail) {
 			try {
 				await this.deliverEmail({
 					email: user.email,
@@ -352,8 +365,14 @@ export class MfaService {
 					expiresMinutes: Math.round(EMAIL_OTP_TTL_MS / 60_000),
 				});
 			} catch (error) {
-				await this.mfaRepository.deleteLoginChallenge(challengeId);
-				throw error;
+				console.error('MFA login email delivery failed; falling back to recovery-only challenge', error);
+				// Clear the email OTP while keeping the pending challenge open so recovery codes still work during an outage.
+				await this.mfaRepository.clearLoginChallengeCode({
+					challengeId,
+					userId: user.userId,
+					expectedCodeHash: codeHash,
+				});
+				deliveryUnavailable = true;
 			}
 		}
 
@@ -367,6 +386,7 @@ export class MfaService {
 			method,
 			challengeToken,
 			expiresIn: MFA_PENDING_TOKEN_TTL_SECONDS,
+			...(deliveryUnavailable ? { deliveryUnavailable: true } : {}),
 		};
 	}
 
@@ -374,20 +394,6 @@ export class MfaService {
 		const nowMs = this.now();
 		const payload = await this.tokens.verifyMfaPendingToken(challengeToken, nowMs);
 		if (!payload) {
-			throw new MfaChallengeError(
-				'Your verification session has expired. Please log in again.',
-				true,
-			);
-		}
-		const challenge = await this.mfaRepository.findLoginChallenge(payload.challengeId);
-		if (
-			!challenge ||
-			challenge.userId !== payload.userId ||
-			challenge.method !== 'EMAIL' ||
-			challenge.consumedAt !== null ||
-			challenge.expiresAt.getTime() <= nowMs ||
-			challenge.attempts >= challenge.maxAttempts
-		) {
 			throw new MfaChallengeError(
 				'Your verification session has expired. Please log in again.',
 				true,
@@ -403,37 +409,46 @@ export class MfaService {
 		if (!this.deliverEmail) {
 			throw new MfaUnavailableError();
 		}
-		if (
-			challenge.lastSentAt &&
-			nowMs - challenge.lastSentAt.getTime() < EMAIL_RESEND_COOLDOWN_MS
-		) {
-			throw new MfaResendCooldownError();
-		}
 
 		const code = generateEmailOtpCode();
-		const codeHash = hashMfaCode(`login:${user.userId}:${challenge.id}`, code, this.secret);
+		const codeHash = hashMfaCode(`login:${user.userId}:${payload.challengeId}`, code, this.secret);
 		const nowDate = new Date(nowMs);
-		const updated = await this.mfaRepository.updateLoginChallengeCode({
-			challengeId: challenge.id,
+		const cooldownBefore = new Date(nowMs - EMAIL_RESEND_COOLDOWN_MS);
+		const result = await this.mfaRepository.updateLoginChallengeCode({
+			challengeId: payload.challengeId,
 			userId: user.userId,
 			codeHash,
 			codeExpiresAt: new Date(nowMs + EMAIL_OTP_TTL_MS),
 			lastSentAt: nowDate,
+			cooldownBefore,
 			now: nowDate,
 		});
-		if (!updated) {
+		if (result === 'cooldown') {
+			throw new MfaResendCooldownError();
+		}
+		if (result === 'invalid') {
 			throw new MfaChallengeError(
 				'Your verification session has expired. Please log in again.',
 				true,
 			);
 		}
 
-		await this.deliverEmail({
-			email: user.email,
-			code,
-			purpose: 'login',
-			expiresMinutes: Math.round(EMAIL_OTP_TTL_MS / 60_000),
-		});
+		try {
+			await this.deliverEmail({
+				email: user.email,
+				code,
+				purpose: 'login',
+				expiresMinutes: Math.round(EMAIL_OTP_TTL_MS / 60_000),
+			});
+		} catch (error) {
+			console.error('MFA login email resend failed', error);
+			await this.mfaRepository.clearLoginChallengeCode({
+				challengeId: payload.challengeId,
+				userId: user.userId,
+				expectedCodeHash: codeHash,
+			});
+			throw new MfaUnavailableError();
+		}
 	}
 
 	async verifyLoginChallenge(
@@ -480,6 +495,7 @@ export class MfaService {
 		const trimmed = rawCode.trim();
 		let primaryMatched = false;
 		let matchedTotpStep: number | undefined;
+		let matchedEmailCodeHash: string | undefined;
 
 		if (challenge.method === 'TOTP') {
 			if (user.mfaTotpSecretEncrypted && /^\d{6}$/.test(trimmed)) {
@@ -502,7 +518,10 @@ export class MfaService {
 					trimmed,
 					this.secret,
 				);
-				primaryMatched = hashesMatch(challenge.codeHash, candidateHash);
+				if (hashesMatch(challenge.codeHash, candidateHash)) {
+					primaryMatched = true;
+					matchedEmailCodeHash = challenge.codeHash;
+				}
 			}
 		}
 
@@ -512,6 +531,9 @@ export class MfaService {
 				userId: user.userId,
 				now: nowDate,
 				...(matchedTotpStep !== undefined ? { totpStep: matchedTotpStep } : {}),
+				...(matchedEmailCodeHash !== undefined
+					? { emailCodeHash: matchedEmailCodeHash }
+					: {}),
 			});
 			if (completed) {
 				return { user, usedRecoveryCode: false };

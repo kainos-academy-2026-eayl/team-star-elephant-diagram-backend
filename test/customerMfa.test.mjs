@@ -5,6 +5,7 @@ import { createApp } from '../src/app.ts';
 import {
 	currentTotpStep,
 	generateTotpCode,
+	resolveMfaSecret,
 } from '../src/services/mfaCrypto.ts';
 import { createMfaEmailDelivery } from '../src/services/mfaEmailDelivery.ts';
 import {
@@ -29,12 +30,36 @@ function createMemoryMfaStore(usersMap) {
 			async upsertSetup(setup) {
 				setups.set(setup.userId, { ...setup });
 			},
+			async claimEmailSetup(setup, cooldownBefore, now) {
+				const existing = setups.get(setup.userId);
+				if (
+					existing?.method === 'EMAIL' &&
+					existing.expiresAt > now &&
+					existing.lastSentAt &&
+					existing.lastSentAt > cooldownBefore
+				) {
+					return false;
+				}
+				setups.set(setup.userId, { ...setup });
+				return true;
+			},
 			async findSetup(userId) {
 				const row = setups.get(userId);
 				return row ? { ...row } : null;
 			},
 			async deleteSetup(userId) {
 				setups.delete(userId);
+			},
+			async deleteSetupIfMatch({ userId, method, codeHash, lastSentAt }) {
+				const row = setups.get(userId);
+				if (
+					row &&
+					row.method === method &&
+					row.codeHash === codeHash &&
+					(row.lastSentAt?.getTime() ?? null) === (lastSentAt?.getTime() ?? null)
+				) {
+					setups.delete(userId);
+				}
 			},
 			async recordSetupFailure(userId, now) {
 				const row = setups.get(userId);
@@ -50,6 +75,10 @@ function createMemoryMfaStore(usersMap) {
 			async enableMfaFromSetup({
 				userId,
 				method,
+				expectedTotpSecretEncrypted,
+				expectedCodeHash,
+				expectedLastSentAt,
+				expectedCreatedAt,
 				totpSecretEncrypted,
 				lastTotpStep,
 				recoveryCodeHashes,
@@ -59,6 +88,12 @@ function createMemoryMfaStore(usersMap) {
 				if (
 					!setup ||
 					setup.method !== method ||
+					setup.totpSecretEncrypted !== expectedTotpSecretEncrypted ||
+					setup.codeHash !== expectedCodeHash ||
+					(setup.lastSentAt?.getTime() ?? null) !==
+						(expectedLastSentAt?.getTime() ?? null) ||
+					(expectedCreatedAt &&
+						setup.createdAt?.getTime() !== expectedCreatedAt.getTime()) ||
 					setup.expiresAt <= now ||
 					setup.attempts >= setup.maxAttempts
 				) {
@@ -113,12 +148,24 @@ function createMemoryMfaStore(usersMap) {
 			async deleteLoginChallenge(challengeId) {
 				challenges.delete(challengeId);
 			},
+			async clearLoginChallengeCode({ challengeId, userId, expectedCodeHash }) {
+				const ch = challenges.get(challengeId);
+				if (
+					ch &&
+					ch.userId === userId &&
+					ch.codeHash === expectedCodeHash &&
+					ch.consumedAt === null
+				) {
+					Object.assign(ch, { codeHash: null, codeExpiresAt: null, lastSentAt: null });
+				}
+			},
 			async updateLoginChallengeCode({
 				challengeId,
 				userId,
 				codeHash,
 				codeExpiresAt,
 				lastSentAt,
+				cooldownBefore,
 				now,
 			}) {
 				const ch = challenges.get(challengeId);
@@ -130,10 +177,13 @@ function createMemoryMfaStore(usersMap) {
 					ch.expiresAt <= now ||
 					ch.attempts >= ch.maxAttempts
 				) {
-					return false;
+					return 'invalid';
+				}
+				if (ch.lastSentAt && ch.lastSentAt > cooldownBefore) {
+					return 'cooldown';
 				}
 				Object.assign(ch, { codeHash, codeExpiresAt, lastSentAt });
-				return true;
+				return 'updated';
 			},
 			async recordLoginFailure(challengeId, userId, now) {
 				const ch = challenges.get(challengeId);
@@ -155,6 +205,7 @@ function createMemoryMfaStore(usersMap) {
 				userId,
 				now,
 				totpStep,
+				emailCodeHash,
 				recoveryCodeHash,
 			}) {
 				const ch = challenges.get(challengeId);
@@ -164,6 +215,15 @@ function createMemoryMfaStore(usersMap) {
 					ch.consumedAt !== null ||
 					ch.expiresAt <= now ||
 					ch.attempts >= ch.maxAttempts
+				) {
+					return false;
+				}
+				if (
+					emailCodeHash !== undefined &&
+					(ch.method !== 'EMAIL' ||
+						ch.codeHash !== emailCodeHash ||
+						!ch.codeExpiresAt ||
+						ch.codeExpiresAt <= now)
 				) {
 					return false;
 				}
@@ -657,4 +717,105 @@ test('MFA endpoints reject unexpected fields via strict Zod validation', async (
 	);
 	assert.equal(badDisable.status, 400);
 	assert.match((await badDisable.json()).formErrors.join(' '), /force/);
+});
+
+test('empty MFA_ENCRYPTION_KEY falls back to JWT_SECRET while short non-empty values fail', () => {
+	const saved = process.env.MFA_ENCRYPTION_KEY;
+	try {
+		process.env.MFA_ENCRYPTION_KEY = '';
+		assert.equal(resolveMfaSecret(), process.env.JWT_SECRET);
+		process.env.MFA_ENCRYPTION_KEY = '   ';
+		assert.equal(resolveMfaSecret(), process.env.JWT_SECRET);
+		process.env.MFA_ENCRYPTION_KEY = 'too-short';
+		assert.throws(() => resolveMfaSecret(), /at least 32 bytes/);
+	} finally {
+		if (saved === undefined) delete process.env.MFA_ENCRYPTION_KEY;
+		else process.env.MFA_ENCRYPTION_KEY = saved;
+	}
+});
+
+test('email delivery outage on login returns a recovery-only pending challenge that still accepts recovery codes', async () => {
+	const { accessToken } = await loginDirect();
+	assert.equal((await post('/profile/mfa/setup/email', {}, accessToken)).status, 200);
+	const { recoveryCodes } = await (
+		await post('/profile/mfa/setup/verify', { code: sentEmails[0].code }, accessToken)
+	).json();
+
+	// Simulate an SMTP outage during login.
+	await startServer({
+		deliverEmail: async () => {
+			throw new Error('SMTP connection refused');
+		},
+	});
+	const pendingRes = await post('/login', {
+		email: 'ada@example.com',
+		password: 'correct-horse-battery',
+	});
+	assert.equal(pendingRes.status, 200);
+	assert.equal(pendingRes.headers.get('set-cookie'), null);
+	const pending = await pendingRes.json();
+	assert.equal(pending.mfaRequired, true);
+	assert.equal(pending.method, 'EMAIL');
+	assert.equal(pending.deliveryUnavailable, true);
+	assert.equal(pending.accessToken, undefined);
+
+	// Any 6-digit OTP is rejected because no email code is active on the recovery-only challenge.
+	const otpAttempt = await post('/login/mfa/verify', {
+		challengeToken: pending.challengeToken,
+		code: '123456',
+	});
+	assert.equal(otpAttempt.status, 401);
+
+	// One-time recovery code completes login cleanly despite the email outage.
+	const recoveryRes = await post('/login/mfa/verify', {
+		challengeToken: pending.challengeToken,
+		code: recoveryCodes[0],
+	});
+	assert.equal(recoveryRes.status, 200);
+	const recoveryBody = await recoveryRes.json();
+	assert.equal(recoveryBody.status, 'Success');
+	assert.equal(recoveryBody.recoveryCodeUsed, true);
+});
+
+test('concurrent email setup and login resend requests enforce atomic cooldowns and replaced setups cannot be verified', async () => {
+	const { accessToken } = await loginDirect();
+
+	// Concurrent email setup requests: only one succeeds and sends an email.
+	const [s1, s2] = await Promise.all([
+		post('/profile/mfa/setup/email', {}, accessToken),
+		post('/profile/mfa/setup/email', {}, accessToken),
+	]);
+	assert.deepEqual([s1.status, s2.status].sort(), [200, 429]);
+	assert.equal(sentEmails.length, 1);
+
+	// Replaced TOTP setup snapshot cannot be consumed if another setup replaces it.
+	const totp1 = await (await post('/profile/mfa/setup/totp', {}, accessToken)).json();
+	clockNow += 1_000;
+	const totp2 = await (await post('/profile/mfa/setup/totp', {}, accessToken)).json();
+	const oldCode = generateTotpCode(totp1.secret, currentTotpStep(clockNow));
+	const newCode = generateTotpCode(totp2.secret, currentTotpStep(clockNow));
+	if (oldCode !== newCode) {
+		const staleAttempt = await post('/profile/mfa/setup/verify', { code: oldCode }, accessToken);
+		assert.equal(staleAttempt.status, 400);
+		assert.equal(users.get(1).mfaEnabled, false);
+	}
+
+	// Enable email MFA and test concurrent login resends after cooldown.
+	clockNow += EMAIL_RESEND_COOLDOWN_MS + 1_000;
+	assert.equal((await post('/profile/mfa/setup/email', {}, accessToken)).status, 200);
+	assert.equal(
+		(await post('/profile/mfa/setup/verify', { code: sentEmails[1].code }, accessToken)).status,
+		200,
+	);
+	const pending = await (
+		await post('/login', { email: 'ada@example.com', password: 'correct-horse-battery' })
+	).json();
+	clockNow += EMAIL_RESEND_COOLDOWN_MS + 1_000;
+	const emailsBefore = sentEmails.length;
+	const [r1, r2] = await Promise.all([
+		post('/login/mfa/resend', { challengeToken: pending.challengeToken }),
+		post('/login/mfa/resend', { challengeToken: pending.challengeToken }),
+	]);
+	assert.deepEqual([r1.status, r2.status].sort(), [200, 429]);
+	assert.equal(sentEmails.length, emailsBefore + 1);
 });

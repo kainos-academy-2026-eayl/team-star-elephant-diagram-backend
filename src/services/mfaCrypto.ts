@@ -150,7 +150,10 @@ function deriveKey(masterSecret: string, info: string): Buffer {
 }
 
 export function resolveMfaSecret(override?: string): string {
-	const secret = override ?? (process.env.MFA_ENCRYPTION_KEY || process.env.JWT_SECRET);
+	const configured =
+		override !== undefined ? override : process.env.MFA_ENCRYPTION_KEY;
+	const trimmedConfigured = configured?.trim();
+	const secret = trimmedConfigured ? configured : process.env.JWT_SECRET;
 	if (!secret || Buffer.byteLength(secret) < 32) {
 		throw new Error('MFA_ENCRYPTION_KEY or JWT_SECRET must be set with at least 32 bytes');
 	}
