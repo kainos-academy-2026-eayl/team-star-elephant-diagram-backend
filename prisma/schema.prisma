@@ -40,25 +40,81 @@ enum StockStatus {
   OUT_OF_STOCK
 }
 
+enum MfaMethod {
+  EMAIL
+  TOTP
+}
+
 model User {
-  userId         Int             @id @unique @default(autoincrement())
-  forename       String          @db.VarChar(100)
-  surname        String          @db.VarChar(100)
-  email          String          @unique
-  passwordHash   String          @map("password_hash")
-  passwordResetTokenHash String?  @unique
+  userId                 Int                 @id @unique @default(autoincrement())
+  forename               String              @db.VarChar(100)
+  surname                String              @db.VarChar(100)
+  email                  String              @unique
+  passwordHash           String              @map("password_hash")
+  passwordResetTokenHash String?             @unique
   passwordResetExpiresAt DateTime?
-  createdAt      DateTime        @default(now()) @map("created_at")
-  modifiedAt     DateTime        @default(now()) @updatedAt @map("modified_at")
-  addressLine1   String          @db.VarChar(255)
-  addressLine2   String          @db.VarChar(255)
-  city           String          @db.VarChar(100)
-  postcode       String          @db.VarChar(10)
-  status         UserStatus      @default(ACTIVE)
-  orders         Order[]
-  paymentDetails PaymentDetail[]
-  basket         Basket?
-  reservations   Reservation[]
+  mfaEnabled             Boolean             @default(false) @map("mfa_enabled")
+  mfaMethod              MfaMethod?          @map("mfa_method")
+  mfaTotpSecretEncrypted String?             @map("mfa_totp_secret_encrypted")
+  mfaLastTotpStep        Int?                @map("mfa_last_totp_step")
+  mfaEnabledAt           DateTime?           @map("mfa_enabled_at")
+  createdAt              DateTime            @default(now()) @map("created_at")
+  modifiedAt             DateTime            @default(now()) @updatedAt @map("modified_at")
+  addressLine1           String              @db.VarChar(255)
+  addressLine2           String              @db.VarChar(255)
+  city                   String              @db.VarChar(100)
+  postcode               String              @db.VarChar(10)
+  status                 UserStatus          @default(ACTIVE)
+  orders                 Order[]
+  paymentDetails         PaymentDetail[]
+  basket                 Basket?
+  reservations           Reservation[]
+  mfaSetup               MfaSetup?
+  mfaLoginChallenges     MfaLoginChallenge[]
+  mfaRecoveryCodes       MfaRecoveryCode[]
+}
+
+model MfaSetup {
+  userId              Int       @id @map("user_id")
+  user                User      @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  method              MfaMethod
+  totpSecretEncrypted String?   @map("totp_secret_encrypted")
+  codeHash            String?   @map("code_hash")
+  attempts            Int       @default(0)
+  maxAttempts         Int       @default(5) @map("max_attempts")
+  expiresAt           DateTime  @map("expires_at")
+  lastSentAt          DateTime? @map("last_sent_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+}
+
+model MfaLoginChallenge {
+  id            String    @id
+  userId        Int       @map("user_id")
+  user          User      @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  method        MfaMethod
+  codeHash      String?   @map("code_hash")
+  codeExpiresAt DateTime? @map("code_expires_at")
+  lastSentAt    DateTime? @map("last_sent_at")
+  attempts      Int       @default(0)
+  maxAttempts   Int       @default(5) @map("max_attempts")
+  expiresAt     DateTime  @map("expires_at")
+  consumedAt    DateTime? @map("consumed_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model MfaRecoveryCode {
+  id        String    @id @default(uuid())
+  userId    Int       @map("user_id")
+  user      User      @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  codeHash  String    @map("code_hash")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@unique([userId, codeHash])
+  @@index([userId, usedAt])
 }
 
 model Product {

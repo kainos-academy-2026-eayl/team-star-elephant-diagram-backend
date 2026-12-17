@@ -900,6 +900,36 @@ node --import tsx --test test/passwordResetDatabase.test.mjs
 
 The database test refuses non-local or non-test database names.
 
+### Customer optional MFA (KAN-46)
+
+Customers can optionally enable multi-factor authentication on their account page
+(`/profile`) using either an authenticator app (RFC 6238 TOTP, SHA-1, 6 digits,
+30-second step, ±1 step skew) or a 6-digit email verification code:
+
+- **Setup:** `POST /profile/mfa/setup/totp` or `POST /profile/mfa/setup/email`,
+  followed by `POST /profile/mfa/setup/verify` (or `POST /profile/mfa/setup/cancel`).
+  MFA is enabled only after a valid setup code is verified. Enabling MFA generates
+  8 one-time recovery codes (`XXXX-XXXX`), shown once and stored only as
+  HMAC-SHA256 hashes.
+- **Pending login:** When an MFA-enabled customer submits valid credentials to
+  `POST /login`, no `accessToken` or `refreshToken` cookie is issued. Instead,
+  the API returns `status: "MfaRequired"` with a restricted 5-minute
+  `challengeToken` (signed with an isolated HKDF key and `tokenUse: "mfa_pending"`
+  that cannot authenticate any protected route or `/auth/refresh`).
+- **Verification & limits:** `POST /login/mfa/verify` completes login with a valid
+  TOTP code, email OTP (10-minute expiry, single-use), or unused recovery code.
+  TOTP replay is blocked by recording `User.mfaLastTotpStep` atomically; failed
+  attempts are capped at 5 per challenge; `POST /login/mfa/resend` enforces a
+  60-second cooldown and invalidates prior email codes.
+- **Disabling:** `POST /profile/mfa/disable` requires the customer's current
+  password and clears MFA settings, secrets, challenges, and recovery codes.
+- **Delivery & encryption:** Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`,
+  `SMTP_USER`, `SMTP_PASS`, and `MFA_EMAIL_FROM` for SMTP email delivery (or
+  `MFA_EMAIL_DELIVERY=console` outside production). Without delivery configured,
+  email MFA fails closed (`503`) while TOTP MFA remains available. TOTP secrets
+  are encrypted at rest with AES-256-GCM using a key derived from
+  `MFA_ENCRYPTION_KEY` (falling back to `JWT_SECRET` with HKDF domain separation).
+
 ### Persistence and security
 
 - The refresh cookie is always `HttpOnly; Secure; SameSite=Strict; Path=/`,

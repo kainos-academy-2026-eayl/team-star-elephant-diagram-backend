@@ -6,6 +6,7 @@ import { DuplicateEmailError, type ShippingAddress } from '../repositories/userR
 import { BreachedPasswordError } from '../services/breachedPasswordService';
 import { InvalidUserCredentialsError, type UserService } from '../services/userService';
 import type { AuthSessionService } from '../services/authSessionService';
+import { MfaUnavailableError, type MfaService } from '../services/mfaService';
 import type { TokenService } from '../services/tokenService';
 import { sendTokens } from './authController';
 import { loginSchema } from '../validators/loginSchema';
@@ -17,6 +18,7 @@ export function userController(
     sessions: AuthSessionService,
     tokens: TokenService,
     rateLimitOptions: Partial<RateLimitOptions> = {},
+    mfaService?: MfaService,
 ): Router {
     const router = Router();
 
@@ -58,6 +60,19 @@ export function userController(
         }
         try {
             const user = await userService.authenticate(loginValidation.data);
+            if (user.mfaEnabled && user.mfaMethod) {
+                if (!mfaService) {
+                    res.status(503).set('Cache-Control', 'no-store').json({ error: 'Multi-factor authentication is unavailable' });
+                    return;
+                }
+                const challenge = await mfaService.createLoginChallenge(user);
+                res.status(200).set('Cache-Control', 'no-store').json({
+                    status: 'MfaRequired',
+                    mfaRequired: true,
+                    ...challenge,
+                });
+                return;
+            }
             const credentials = await sessions.create({ kind: 'customer', userId: user.userId, email: user.email });
             res.status(200).json({
                 status: 'Success',
@@ -67,6 +82,10 @@ export function userController(
         } catch (error) {
             if (error instanceof InvalidUserCredentialsError) {
                 res.status(401).json({ error: error.message });
+                return;
+            }
+            if (error instanceof MfaUnavailableError) {
+                res.status(503).set('Cache-Control', 'no-store').json({ error: error.message });
                 return;
             }
             console.error('Customer login failed', error);
@@ -87,6 +106,7 @@ export function userController(
                 res.status(401).json({ error: 'Authentication required' });
                 return;
             }
+            const mfa = mfaService ? await mfaService.getStatus(user) : undefined;
             res.set('Cache-Control', 'no-store').json({
                 user: {
                     firstName: user.forename,
@@ -101,6 +121,7 @@ export function userController(
                 },
                 orders: [],
                 ordersUnavailable: true,
+                ...(mfa ? { mfa } : {}),
             });
         } catch (error) {
             console.error('Profile lookup failed', error);
