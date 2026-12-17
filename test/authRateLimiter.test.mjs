@@ -124,14 +124,14 @@ test('admin login uses the configured auth rate-limit options', async () => {
   await once(overrideServer, 'listening')
   const overrideUrl = `http://127.0.0.1:${overrideServer.address().port}`
 
-  try {
-    const first = await fetch(`${overrideUrl}/admin/login`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({}),
-    })
-    assert.equal(first.status, 400)
-    assert.equal(first.headers.get('ratelimit-limit'), '1')
+	try {
+		const first = await fetch(`${overrideUrl}/admin/login`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({}),
+		})
+		assert.equal(first.status, 403)
+		assert.equal(first.headers.get('ratelimit-limit'), '1')
 
     const second = await fetch(`${overrideUrl}/admin/login`, {
       method: 'POST',
@@ -241,11 +241,17 @@ test('request rate limiter reads its configurable limit from the environment', a
   }
 })
 
-for (const path of ['/login', '/admin/login', '/register']) {
+for (const [path, expectedStatus] of [
+  ['/login', 400],
+  ['/admin/login', 403],
+  ['/admin/sso/start', 400],
+  ['/admin/sso/exchange', 400],
+  ['/register', 400],
+]) {
   test(`POST ${path} is blocked with 429 after ${AUTH_RATE_LIMIT_OPTIONS.limit} requests`, async () => {
     for (let i = 0; i < AUTH_RATE_LIMIT_OPTIONS.limit; i++) {
       const response = await post(path)
-      assert.equal(response.status, 400, `request ${i + 1} should reach the controller`)
+      assert.equal(response.status, expectedStatus, `request ${i + 1} should reach the controller`)
       assert.equal(response.headers.get('ratelimit-limit'), String(AUTH_RATE_LIMIT_OPTIONS.limit), 'standard RateLimit headers should be present')
       assert.equal(response.headers.get('x-ratelimit-limit'), null, 'legacy headers should be disabled')
     }

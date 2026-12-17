@@ -7,15 +7,15 @@ import { DASHBOARD_BY_ROLE, type AdminAction, type AdminResource } from '../mode
 import { requireAdmin, requirePermission } from '../middleware/requireAdmin';
 import {
 	AdminBasketError,
-	InvalidCredentialsError,
 	InvalidOrderStatusTransitionError,
 	UnknownAdminRoleError,
 	type AdminUserService,
 } from '../services/AdminUserService';
+import { AdminSsoError, type AdminSsoService } from '../services/adminSsoService';
 import type { ProductService } from '../services/productService';
 import type { TokenService } from '../services/tokenService';
 import type { AuthSessionService } from '../services/authSessionService';
-import { loginSchema } from '../validators/loginSchema';
+import { adminSsoExchangeSchema, adminSsoStartSchema } from '../validators/adminSsoSchema';
 import { createProductSchema } from '../validators/productSchema';
 import { addToBasketSchema, basketItemParamsSchema, updateBasketItemSchema } from '../validators/basketSchema';
 import { sendTokens } from './authController';
@@ -105,8 +105,11 @@ export function adminController(
 	sessions: AuthSessionService,
 	productService: ProductService,
 	rateLimitOptions: Partial<RateLimitOptions> = {},
+	adminSsoService?: AdminSsoService,
 ) {
 	const router = Router();
+	const ssoStartLimiter = createAuthRateLimiter(rateLimitOptions);
+	const ssoExchangeLimiter = createAuthRateLimiter(rateLimitOptions);
 	const requireCurrentAdmin = async (
 		_req: Request,
 		res: Response,
@@ -134,38 +137,87 @@ export function adminController(
 		requirePermission(resource, action),
 	];
 
-	router.post('/admin/login', createAuthRateLimiter(rateLimitOptions), async (req: Request, res: Response) => {
-		const loginValidation = loginSchema.safeParse(req.body);
+	// Local username/password admin login is permanently disabled in favour of company SSO with mandatory MFA (KAN-47).
+	router.post('/admin/login', createAuthRateLimiter(rateLimitOptions), (_req: Request, res: Response) => {
+		res
+			.status(403)
+			.set('Cache-Control', 'no-store')
+			.json({
+				error: 'Local admin password login is disabled. Sign in with company SSO.',
+				code: 'local_admin_login_disabled',
+			});
+	});
 
-		if (!loginValidation.success) {
-			invalid(res, 'Invalid login details', loginValidation.error);
+	router.post('/admin/sso/start', ssoStartLimiter, (req: Request, res: Response) => {
+		res.set('Cache-Control', 'no-store');
+		const validation = adminSsoStartSchema.safeParse(req.body);
+		if (!validation.success) {
+			invalid(res, 'Invalid SSO request', validation.error);
 			return;
 		}
-
+		if (!adminSsoService) {
+			res.status(503).json({
+				error: 'Company SSO is not configured.',
+				reason: 'sso_unavailable',
+			});
+			return;
+		}
 		try {
-			const admin = await adminService.login(loginValidation.data);
+			const started = adminSsoService.startLogin({
+				redirectUri: validation.data.redirectUri,
+				...(validation.data.returnTo !== undefined
+					? { returnTo: validation.data.returnTo }
+					: {}),
+			});
+			res.status(200).json(started);
+		} catch (error) {
+			if (error instanceof AdminSsoError) {
+				res.status(error.status).json({ error: error.message, reason: error.reason });
+				return;
+			}
+			console.error('Admin SSO start failed', error);
+			res.status(500).json({ error: 'Internal server error' });
+		}
+	});
+
+	router.post('/admin/sso/exchange', ssoExchangeLimiter, async (req: Request, res: Response) => {
+		res.set('Cache-Control', 'no-store');
+		const validation = adminSsoExchangeSchema.safeParse(req.body);
+		if (!validation.success) {
+			invalid(res, 'Invalid SSO callback details', validation.error);
+			return;
+		}
+		if (!adminSsoService) {
+			res.status(503).json({
+				error: 'Company SSO is not configured.',
+				reason: 'sso_unavailable',
+			});
+			return;
+		}
+		try {
+			const { admin, returnTo } = await adminSsoService.completeLogin(validation.data);
 			const credentials = await sessions.create({
 				kind: 'admin',
 				adminId: admin.adminId,
 				role: admin.role,
 			});
-
 			res.status(200).json({
 				status: 'Success',
 				...sendTokens(res, credentials),
 				token: credentials.accessToken,
 				admin,
+				...(returnTo ? { returnTo } : {}),
 			});
 		} catch (error) {
-			if (error instanceof InvalidCredentialsError) {
-				res.status(401).json({ error: 'Invalid email or password' });
+			if (error instanceof AdminSsoError) {
+				res.status(error.status).json({ error: error.message, reason: error.reason });
 				return;
 			}
 			if (error instanceof UnknownAdminRoleError) {
-				res.status(403).json({ error: 'Admin account has no valid role' });
+				res.status(403).json({ error: 'Admin account has no valid role', reason: 'unmapped' });
 				return;
 			}
-			console.error('Admin login failed', error);
+			console.error('Admin SSO exchange failed', error);
 			res.status(500).json({ error: 'Internal server error' });
 		}
 	});

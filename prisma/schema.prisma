@@ -144,15 +144,26 @@ model Product {
 }
 
 model AdminUser {
-  adminId      Int      @id @default(autoincrement())
-  forename     String   @db.VarChar(100)
-  surname      String   @db.VarChar(100)
-  email        String   @unique
-  role         String   @db.VarChar(50)
-  passwordHash String   @map("password_hash")
-  createdAt    DateTime @default(now()) @map("created_at")
-  modifiedAt   DateTime @default(now()) @updatedAt @map("modified_at")
+  adminId          Int               @id @default(autoincrement())
+  forename         String            @db.VarChar(100)
+  surname          String            @db.VarChar(100)
+  email            String            @unique
+  role             String            @db.VarChar(50)
+  passwordHash     String            @map("password_hash")
+  createdAt        DateTime          @default(now()) @map("created_at")
+  modifiedAt       DateTime          @default(now()) @updatedAt @map("modified_at")
   stockAdjustments StockAdjustment[]
+  ssoIdentity      AdminSsoIdentity?
+}
+
+model AdminSsoIdentity {
+  adminId  Int       @id @map("admin_id")
+  admin    AdminUser @relation(fields: [adminId], references: [adminId], onDelete: Cascade)
+  tenantId String    @map("tenant_id") @db.Uuid
+  objectId String    @map("object_id") @db.Uuid
+  linkedAt DateTime  @default(now()) @map("linked_at")
+
+  @@unique([tenantId, objectId])
 }
 
 model StockAdjustment {

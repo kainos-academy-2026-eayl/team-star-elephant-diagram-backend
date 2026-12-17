@@ -1,16 +1,27 @@
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { after, before, test } from 'node:test'
-import argon2 from 'argon2'
+import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import './helpers/authEnvironment.mjs'
 import { createApp } from '../src/app.ts'
-import { ARGON2_OPTIONS } from '../src/services/userService.ts'
+import {
+  AdminSsoError,
+  AdminSsoService,
+  defaultEntraIdTokenVerifier,
+} from '../src/services/adminSsoService.ts'
 import { memoryRefreshSessions } from './helpers/refreshSessions.mjs'
 
 process.env.JWT_SECRET = 'test-secret-key-at-least-32-characters-long-for-security'
 
+const TENANT_ID = 'f2ec3ef9-cca6-46ec-be61-845d74fcae94'
+const REDIRECT_URI = 'https://shop.example/admin/sso/callback'
+
 const admins = new Map()
+const ssoMappings = new Map()
 let failLookup = false
+let nextTokenClaims = null
+
 const inMemoryAdminRepository = {
   async findByEmail(email) {
     if (failLookup) throw new Error('db down')
@@ -19,24 +30,59 @@ const inMemoryAdminRepository = {
   async findById(adminId) {
     return [...admins.values()].find((admin) => admin.adminId === adminId) ?? null
   },
+  async findBySsoIdentity(tenantId, objectId) {
+    if (failLookup) throw new Error('db down')
+    const email = ssoMappings.get(`${tenantId}:${objectId}`)
+    return email ? (admins.get(email) ?? null) : null
+  },
+}
+
+const oidByEmail = {
+  'admin@example.com': '10000000-0000-4000-8000-000000000001',
+  'superadmin@example.com': '10000000-0000-4000-8000-000000000002',
+  'inventorymanager@example.com': '10000000-0000-4000-8000-000000000003',
+  'financemanager@example.com': '10000000-0000-4000-8000-000000000004',
+  'customerservice@example.com': '10000000-0000-4000-8000-000000000005',
+  'norole@example.com': '10000000-0000-4000-8000-000000000011',
 }
 
 let server
 let baseUrl
 
 before(async () => {
-  const passwordHash = await argon2.hash('correct-horse', ARGON2_OPTIONS)
   const roles = ['Admin', 'SuperAdmin', 'InventoryManager', 'FinanceManager', 'CustomerService']
   roles.forEach((role, index) => {
     const email = index === 0 ? 'admin@example.com' : `${role.toLowerCase()}@example.com`
-    admins.set(email, { adminId: index + 1, forename: 'Test', surname: role, email, role, passwordHash })
+    admins.set(email, { adminId: index + 1, forename: 'Test', surname: role, email, role, passwordHash: 'disabled' })
+    ssoMappings.set(`${TENANT_ID}:${oidByEmail[email]}`, email)
   })
-  admins.set('broken@example.com', { adminId: 10, forename: 'B', surname: 'B', email: 'broken@example.com', role: 'Admin', passwordHash: 'PLACEHOLDER_HASH' })
-  admins.set('norole@example.com', { adminId: 11, forename: 'N', surname: 'R', email: 'norole@example.com', role: 'Intern', passwordHash })
+  admins.set('norole@example.com', { adminId: 11, forename: 'N', surname: 'R', email: 'norole@example.com', role: 'Intern', passwordHash: 'disabled' })
+  ssoMappings.set(`${TENANT_ID}:${oidByEmail['norole@example.com']}`, 'norole@example.com')
+
   server = createApp({
     adminRepository: inMemoryAdminRepository,
     refreshSessionRepository: memoryRefreshSessions(),
     authRateLimitOptions: { limit: 1000 },
+    adminSsoConfig: {
+      tenantId: TENANT_ID,
+      clientId: 'test-client-id',
+      clientSecret: 'test-client-secret',
+      allowedRedirectOrigins: ['https://shop.example'],
+    },
+    entraCodeExchanger: async ({ code }) => ({ idToken: code }),
+    entraIdTokenVerifier: async ({ idToken, expectedNonce }) => {
+      if (nextTokenClaims) {
+        const claims = nextTokenClaims
+        nextTokenClaims = null
+        return { nonce: expectedNonce, ...claims }
+      }
+      return {
+        tid: TENANT_ID,
+        oid: oidByEmail[idToken],
+        nonce: expectedNonce,
+        amr: ['pwd', 'mfa'],
+      }
+    },
   }).listen(0, '127.0.0.1')
   await once(server, 'listening')
   baseUrl = `http://127.0.0.1:${server.address().port}`
@@ -44,44 +90,122 @@ before(async () => {
 
 after(() => new Promise((resolve) => server.close(resolve)))
 
-const login = (body) =>
-  fetch(`${baseUrl}/admin/login`, {
+const post = (path, body) =>
+  fetch(`${baseUrl}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   })
 
-test('POST /admin/login succeeds with valid credentials', async () => {
-  const response = await login({ email: 'Admin@Example.com', password: 'correct-horse' })
-  assert.equal(response.status, 200)
+async function ssoLogin(email, { returnTo, claims } = {}) {
+  const startRes = await post('/admin/sso/start', {
+    redirectUri: REDIRECT_URI,
+    ...(returnTo ? { returnTo } : {}),
+  })
+  assert.equal(startRes.status, 200)
+  const started = await startRes.json()
+  const state = new URL(started.authorizationUrl).searchParams.get('state')
+  if (claims) nextTokenClaims = claims
+  return post('/admin/sso/exchange', {
+    code: email,
+    state,
+    stateToken: started.stateToken,
+  })
+}
+
+test('POST /admin/login permanently rejects local username/password credentials without looking up admins', async (t) => {
+  const lookup = t.mock.method(inMemoryAdminRepository, 'findByEmail')
+  const response = await post('/admin/login', { email: 'admin@example.com', password: 'correct-horse' })
+  assert.equal(response.status, 403)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.equal(response.headers.get('set-cookie'), null)
   const body = await response.json()
-  assert.equal(body.status, 'Success')
-  assert.equal(typeof body.token, 'string')
-  assert.equal(body.admin.role, 'Admin')
-  assert.equal(body.admin.dashboard, 'admin')
-  assert.equal(body.admin.passwordHash, undefined)
+  assert.equal(body.code, 'local_admin_login_disabled')
+  assert.equal(lookup.mock.callCount(), 0)
 })
 
-test('POST /admin/login returns the dashboard matching each role', async () => {
+test('POST /admin/sso/start generates PKCE authorize URL requesting amr and rejects disallowed redirects', async () => {
+  const ok = await post('/admin/sso/start', { redirectUri: REDIRECT_URI, returnTo: '/admin/users' })
+  assert.equal(ok.status, 200)
+  const body = await ok.json()
+  const authUrl = new URL(body.authorizationUrl)
+  assert.equal(authUrl.origin, 'https://login.microsoftonline.com')
+  assert.equal(authUrl.pathname, `/${TENANT_ID}/oauth2/v2.0/authorize`)
+  assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256')
+  assert.deepEqual(JSON.parse(authUrl.searchParams.get('claims')), {
+    id_token: { amr: { essential: true } },
+  })
+
+  const evil = await post('/admin/sso/start', { redirectUri: 'https://evil.example/admin/sso/callback' })
+  assert.equal(evil.status, 400)
+})
+
+test('POST /admin/sso/exchange succeeds with MFA and links individual staff identity and dashboard per role', async () => {
   const expected = {
+    'admin@example.com': ['Admin', 'admin'],
     'superadmin@example.com': ['SuperAdmin', 'super-admin'],
     'inventorymanager@example.com': ['InventoryManager', 'inventory'],
     'financemanager@example.com': ['FinanceManager', 'finance'],
     'customerservice@example.com': ['CustomerService', 'customer-service'],
   }
   for (const [email, [role, dashboard]] of Object.entries(expected)) {
-    const body = await (await login({ email, password: 'correct-horse' })).json()
+    const response = await ssoLogin(email, { returnTo: '/admin/users' })
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal(body.status, 'Success')
+    assert.equal(typeof body.token, 'string')
     assert.equal(body.admin.role, role)
     assert.equal(body.admin.dashboard, dashboard)
+    assert.equal(body.admin.passwordHash, undefined)
+    assert.equal(body.returnTo, '/admin/users')
   }
 })
 
-test('POST /admin/login returns 403 for an admin with an unrecognised role', async () => {
-  const response = await login({ email: 'norole@example.com', password: 'correct-horse' })
-  assert.equal(response.status, 403)
+test('POST /admin/sso/exchange denies login with 403 when MFA is not completed in amr claim', async () => {
+  for (const amr of [['pwd'], [], undefined]) {
+    const response = await ssoLogin('admin@example.com', {
+      claims: { tid: TENANT_ID, oid: oidByEmail['admin@example.com'], ...(amr !== undefined ? { amr } : {}) },
+    })
+    assert.equal(response.status, 403)
+    assert.equal(response.headers.get('set-cookie'), null)
+    const body = await response.json()
+    assert.equal(body.reason, 'mfa_required')
+  }
 })
 
-const tokenFor = async (email) => (await (await login({ email, password: 'correct-horse' })).json()).token
+test('POST /admin/sso/exchange denies unmapped Entra identities and unrecognised roles with 403', async () => {
+  const unmapped = await ssoLogin('unknown', {
+    claims: { tid: TENANT_ID, oid: '99999999-9999-4999-8999-999999999999', amr: ['pwd', 'mfa'] },
+  })
+  assert.equal(unmapped.status, 403)
+  assert.equal((await unmapped.json()).reason, 'unmapped')
+
+  const badRole = await ssoLogin('norole@example.com')
+  assert.equal(badRole.status, 403)
+})
+
+test('POST /admin/sso/exchange rejects mismatched state and tenant mismatch', async () => {
+  const startRes = await post('/admin/sso/start', { redirectUri: REDIRECT_URI })
+  const started = await startRes.json()
+  const wrongState = await post('/admin/sso/exchange', {
+    code: 'admin@example.com',
+    state: 'forged-state',
+    stateToken: started.stateToken,
+  })
+  assert.equal(wrongState.status, 401)
+  assert.equal((await wrongState.json()).reason, 'invalid_state')
+
+  const wrongTenant = await ssoLogin('admin@example.com', {
+    claims: {
+      tid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      oid: oidByEmail['admin@example.com'],
+      amr: ['pwd', 'mfa'],
+    },
+  })
+  assert.equal(wrongTenant.status, 403)
+})
+
+const tokenFor = async (email) => (await (await ssoLogin(email)).json()).token
 const get = (path, token) =>
   fetch(`${baseUrl}${path}`, { headers: token ? { authorization: `Bearer ${token}` } : {} })
 
@@ -142,48 +266,141 @@ test('dashboard validation allows defined keys and rejects unknown keys even for
   assert.equal((await get('/admin/dashboards/not-a-dashboard', inventory)).status, 403)
 })
 
-test('POST /admin/login rejects wrong password, unknown email and placeholder hash', async () => {
-  for (const body of [
-    { email: 'admin@example.com', password: 'wrong' },
-    { email: 'nobody@example.com', password: 'correct-horse' },
-    { email: 'broken@example.com', password: 'correct-horse' },
-  ]) {
-    const response = await login(body)
-    assert.equal(response.status, 401)
-    assert.deepEqual(await response.json(), { error: 'Invalid email or password' })
-  }
-})
-
-test('POST /admin/login rejects invalid input', async () => {
-  const response = await login({ email: 'not-an-email', password: '' })
-  assert.equal(response.status, 400)
-  assert.equal((await response.json()).error, 'Invalid login details')
-})
-
-test('POST /admin/login rejects unexpected fields before looking up credentials', async (t) => {
-  const lookup = t.mock.method(inMemoryAdminRepository, 'findByEmail')
-  const response = await login({
-    email: 'admin@example.com',
-    password: 'correct-horse',
-    role: 'SuperAdmin',
-    adminId: 99,
-  })
-
-  assert.equal(response.status, 400)
-  const body = await response.json()
-  assert.equal(body.error, 'Invalid login details')
-  assert.deepEqual(body.details, {})
-  assert.match(body.formErrors.join(' '), /role/)
-  assert.match(body.formErrors.join(' '), /adminId/)
-  assert.equal(lookup.mock.callCount(), 0)
-})
-
-test('POST /admin/login returns 500 on repository failure', async () => {
+test('POST /admin/sso/exchange returns 500 on repository failure', async () => {
   failLookup = true
   try {
-    const response = await login({ email: 'admin@example.com', password: 'correct-horse' })
+    const response = await ssoLogin('admin@example.com')
     assert.equal(response.status, 500)
   } finally {
     failLookup = false
+  }
+})
+
+test('AdminSsoService fails closed when allowedRedirectOrigins is empty and accepts v2 acrs MFA proof when requiredAcr is configured', async () => {
+  const emptyAllowlist = new AdminSsoService(
+    { authenticateSso: async () => null },
+    {
+      tenantId: TENANT_ID,
+      clientId: 'test-client-id',
+      clientSecret: 'test-client-secret',
+      allowedRedirectOrigins: [],
+    },
+    'admin-sso-state-secret-at-least-32-bytes',
+  )
+  assert.throws(
+    () => emptyAllowlist.startLogin({ redirectUri: 'https://unapproved.example/admin/sso/callback' }),
+    (err) => err instanceof AdminSsoError && err.reason === 'invalid_redirect' && err.status === 400,
+  )
+
+  const acrSso = new AdminSsoService(
+    {
+      authenticateSso: async () => ({
+        adminId: 1,
+        forename: 'Test',
+        surname: 'Admin',
+        email: 'admin@example.com',
+        role: 'Admin',
+        dashboard: 'admin',
+      }),
+    },
+    {
+      tenantId: TENANT_ID,
+      clientId: 'test-client-id',
+      clientSecret: 'test-client-secret',
+      allowedRedirectOrigins: ['https://shop.example'],
+      requiredAcr: 'c1',
+    },
+    'admin-sso-state-secret-at-least-32-bytes',
+    async () => ({ idToken: 'v2-token' }),
+    async ({ expectedNonce }) => ({
+      tid: TENANT_ID,
+      oid: oidByEmail['admin@example.com'],
+      nonce: expectedNonce,
+      acrs: ['c1'],
+    }),
+  )
+  const started = acrSso.startLogin({ redirectUri: REDIRECT_URI })
+  const state = new URL(started.authorizationUrl).searchParams.get('state')
+  assert.deepEqual(JSON.parse(new URL(started.authorizationUrl).searchParams.get('claims')), {
+    id_token: { acrs: { essential: true, value: 'c1' } },
+  })
+  const completed = await acrSso.completeLogin({
+    code: 'auth-code',
+    state,
+    stateToken: started.stateToken,
+  })
+  assert.equal(completed.admin.role, 'Admin')
+})
+
+test('defaultEntraIdTokenVerifier validates RS256 signatures, issuer, audience, expiry and nonce against JWKS', async () => {
+  const { publicKey, privateKey } = await generateKeyPair('RS256')
+  const { privateKey: wrongKey } = await generateKeyPair('RS256')
+  const jwk = { ...(await exportJWK(publicKey)), kid: 'test-key-1', use: 'sig', alg: 'RS256' }
+  const jwksServer = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ keys: [jwk] }))
+  }).listen(0, '127.0.0.1')
+  await once(jwksServer, 'listening')
+  const jwksUri = `http://127.0.0.1:${jwksServer.address().port}/keys`
+  const config = {
+    tenantId: TENANT_ID,
+    clientId: 'test-client-id',
+    clientSecret: 'test-client-secret',
+    allowedRedirectOrigins: ['https://shop.example'],
+  }
+  const nowMs = Date.now()
+  const nowSec = Math.floor(nowMs / 1000)
+
+  const sign = (claims, key = privateKey) =>
+    new SignJWT(claims)
+      .setProtectedHeader({ alg: 'RS256', kid: 'test-key-1' })
+      .sign(key)
+
+  const baseClaims = {
+    iss: `https://login.microsoftonline.com/${TENANT_ID}/v2.0`,
+    aud: 'test-client-id',
+    sub: 'subject-1',
+    tid: TENANT_ID,
+    oid: oidByEmail['admin@example.com'],
+    nonce: 'expected-nonce',
+    acrs: ['c1'],
+    amr: ['pwd', 'mfa'],
+    iat: nowSec - 10,
+    exp: nowSec + 300,
+  }
+
+  try {
+    const valid = await defaultEntraIdTokenVerifier({
+      config,
+      idToken: await sign(baseClaims),
+      expectedNonce: 'expected-nonce',
+      nowMs,
+      jwksUri,
+    })
+    assert.equal(valid.oid, oidByEmail['admin@example.com'])
+    assert.deepEqual(valid.acrs, ['c1'])
+
+    for (const [label, token] of [
+      ['wrong signature', await sign(baseClaims, wrongKey)],
+      ['wrong issuer', await sign({ ...baseClaims, iss: 'https://login.microsoftonline.com/other/v2.0' })],
+      ['wrong audience', await sign({ ...baseClaims, aud: 'other-client' })],
+      ['expired', await sign({ ...baseClaims, exp: nowSec - 60 })],
+      ['wrong nonce', await sign({ ...baseClaims, nonce: 'wrong-nonce' })],
+    ]) {
+      await assert.rejects(
+        () =>
+          defaultEntraIdTokenVerifier({
+            config,
+            idToken: token,
+            expectedNonce: 'expected-nonce',
+            nowMs,
+            jwksUri,
+          }),
+        (err) => err instanceof AdminSsoError && err.reason === 'sso_failed' && err.status === 401,
+        label,
+      )
+    }
+  } finally {
+    await new Promise((resolve) => jwksServer.close(resolve))
   }
 })

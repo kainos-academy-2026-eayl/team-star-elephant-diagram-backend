@@ -900,6 +900,37 @@ node --import tsx --test test/passwordResetDatabase.test.mjs
 
 The database test refuses non-local or non-test database names.
 
+### Staff company SSO with mandatory MFA (KAN-47)
+
+Staff/admin login uses Microsoft Entra ID OIDC (Authorization Code + PKCE S256)
+with mandatory MFA. Local username/password admin login (`POST /admin/login`) is
+permanently rejected with HTTP `403`.
+
+- **Identity mapping:** Each staff account in `AdminUser` is linked explicitly to
+  an individual Entra identity `(tenant_id, object_id)` via `AdminSsoIdentity`.
+  Existing database roles (`AdminUser.role`) and RBAC permissions are preserved.
+- **Endpoints:**
+  - `POST /admin/sso/start` accepts `{ redirectUri, returnTo? }` (origin checked
+    against `ENTRA_ALLOWED_REDIRECT_ORIGINS` / `FRONTEND_BASE_URL`) and returns
+    the Entra authorization URL requesting `id_token.amr` plus an encrypted
+    10-minute `stateToken`.
+  - `POST /admin/sso/exchange` verifies `stateToken`, exchanges the authorization
+    code with PKCE, validates the Entra ID token signature/issuer/audience/nonce
+    against the tenant JWKS, enforces MFA (requiring `acrs`/`acr` to match
+    `ENTRA_REQUIRED_ACR` when configured — recommended for Entra v2.0 tokens via
+    Conditional Access Authentication Context — or `amr` containing `"mfa"` /
+    `"multipleauthn"`), resolves the mapped `AdminUser`, and issues standard
+    admin access + refresh credentials.
+- **Session cutover:** The `AdminSsoIdentity` migration revokes pre-existing
+  password-authenticated admin `RefreshSession` rows so staff must sign in via
+  SSO + MFA; customer sessions are untouched.
+- **Configuration:** Set `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`,
+  `ENTRA_CLIENT_SECRET`, and `FRONTEND_BASE_URL` (or
+  `ENTRA_ALLOWED_REDIRECT_ORIGINS`; an empty allowlist fails closed). Set
+  `ENTRA_REQUIRED_ACR` to an MFA-backed Conditional Access authentication
+  context ID (e.g. `c1`) for Entra v2.0 deployments. If SSO is unconfigured,
+  SSO endpoints fail closed with `503`.
+
 ### Customer optional MFA (KAN-46)
 
 Customers can optionally enable multi-factor authentication on their account page
