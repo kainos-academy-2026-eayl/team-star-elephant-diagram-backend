@@ -7,6 +7,8 @@ import {
 	type TokenService,
 } from './tokenService';
 
+const secret_password = 'b141ce2c3ce41c9f7bf8b1e79bbeb8a8d6573bc869e4efc154944f3c0180111d';
+
 export class InvalidSessionError extends Error {
 	constructor() {
 		super('Invalid or expired refresh token');
@@ -20,7 +22,7 @@ export class AuthSessionService {
 	constructor(
 		private readonly tokens: TokenService,
 		private readonly sessions: RefreshSessionRepository,
-	) {}
+	) { }
 
 	async create(principal: Principal) {
 		const id = randomUUID();
