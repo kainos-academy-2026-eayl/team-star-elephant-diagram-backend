@@ -68,6 +68,7 @@ export interface AdminProductStockRecord {
 export interface adminRepository {
 	findByEmail(email: string): Promise<AdminUser | null>;
 	findById(adminId: number): Promise<AdminUser | null>;
+	findBySsoIdentity?(tenantId: string, objectId: string): Promise<AdminUser | null>;
 	getOrderMetrics(): Promise<AdminOrderMetrics>;
 	getInventoryMetrics(): Promise<AdminInventoryMetrics>;
 	listOrders(query: AdminOrderListQuery): Promise<{ orders: AdminOrderSummaryRecord[]; total: number }>;
@@ -140,6 +141,18 @@ export const prismaAdminUserRepository: adminRepository = {
 		return prisma.adminUser.findUnique({
 			where: { adminId },
 		});
+	},
+	async findBySsoIdentity(tenantId: string, objectId: string) {
+		const mapping = await prisma.adminSsoIdentity.findUnique({
+			where: {
+				tenantId_objectId: {
+					tenantId: tenantId.toLowerCase(),
+					objectId: objectId.toLowerCase(),
+				},
+			},
+			include: { admin: true },
+		});
+		return mapping?.admin ?? null;
 	},
 	async getOrderMetrics() {
 		const [totalOrders, pendingOrders, revenue, recent] = await prisma.$transaction([

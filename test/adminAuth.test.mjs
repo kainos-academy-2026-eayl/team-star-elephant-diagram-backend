@@ -18,6 +18,9 @@ const customerSecret = 'customer-access-secret-at-least-32-bytes';
 process.env.JWT_SECRET = customerSecret;
 const tokens = new TokenService(accessSecret, refreshSecret, customerSecret);
 const sessions = memoryRefreshSessions();
+const TENANT_ID = 'f2ec3ef9-cca6-46ec-be61-845d74fcae94';
+const ADMIN_OID = '11111111-1111-4111-8111-111111111111';
+const REDIRECT_URI = 'https://shop.example/admin/sso/callback';
 const admins = new Map();
 const customers = new Map();
 const repository = (rows, key) => ({
@@ -26,6 +29,12 @@ const repository = (rows, key) => ({
 	},
 	async findById(id) {
 		return rows.get(id) ?? null;
+	},
+	async findBySsoIdentity(tenantId, objectId) {
+		if (tenantId === TENANT_ID && objectId === ADMIN_OID) {
+			return rows.get(1) ?? null;
+		}
+		return null;
 	},
 	async create(user) {
 		const row = { ...user, [key]: rows.size + 1 };
@@ -42,6 +51,19 @@ before(async () => {
 		tokenService: tokens,
 		refreshSessionRepository: sessions,
 		authRateLimitOptions: { limit: 1000 },
+		adminSsoConfig: {
+			tenantId: TENANT_ID,
+			clientId: 'test-client-id',
+			clientSecret: 'test-client-secret',
+			allowedRedirectOrigins: ['https://shop.example'],
+		},
+		entraCodeExchanger: async ({ code }) => ({ idToken: `id-token:${code}` }),
+		entraIdTokenVerifier: async ({ expectedNonce }) => ({
+			tid: TENANT_ID,
+			oid: ADMIN_OID,
+			nonce: expectedNonce,
+			amr: ['pwd', 'mfa'],
+		}),
 	}).listen(0, '127.0.0.1');
 	await once(server, 'listening');
 	url = `http://127.0.0.1:${server.address().port}`;
@@ -68,11 +90,23 @@ const post = (path, body = {}, cookie = '') =>
 		headers: { 'content-type': 'application/json', cookie },
 		body: JSON.stringify(body),
 	});
-const login = (kind = 'admin') =>
-	post(kind === 'admin' ? '/admin/login' : '/login', {
-		email: 'ada@example.com',
-		password: 'correct-horse',
+const login = async (kind = 'admin') => {
+	if (kind === 'customer') {
+		return post('/login', {
+			email: 'ada@example.com',
+			password: 'correct-horse',
+		});
+	}
+	const started = await (
+		await post('/admin/sso/start', { redirectUri: REDIRECT_URI })
+	).json();
+	const state = new URL(started.authorizationUrl).searchParams.get('state');
+	return post('/admin/sso/exchange', {
+		code: 'valid-code',
+		state,
+		stateToken: started.stateToken,
 	});
+};
 const cookie = (response) =>
 	response.headers
 		.getSetCookie()
@@ -187,7 +221,7 @@ for (const kind of ['admin', 'customer']) {
 			email: 'ada@example.com',
 			password: 'incorrect',
 		});
-		assert.equal(response.status, 401);
+		assert.equal(response.status, kind === 'admin' ? 403 : 401);
 		assert.equal(response.headers.get('set-cookie'), null);
 		assert.equal(sessions.rows.size, 0);
 	});

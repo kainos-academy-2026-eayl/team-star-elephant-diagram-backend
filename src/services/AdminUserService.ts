@@ -204,6 +204,28 @@ export class AdminUserService {
 		};
 	}
 
+	async authenticateSso(tenantId: string, objectId: string): Promise<AuthenticatedAdmin | null> {
+		if (!this.admins.findBySsoIdentity) {
+			return null;
+		}
+		const admin = await this.admins.findBySsoIdentity(
+			tenantId.toLowerCase(),
+			objectId.toLowerCase(),
+		);
+		if (!admin) return null;
+		if (!isAdminRole(admin.role)) {
+			throw new UnknownAdminRoleError(admin.role);
+		}
+		return {
+			adminId: admin.adminId,
+			forename: admin.forename,
+			surname: admin.surname,
+			email: admin.email,
+			role: admin.role,
+			dashboard: DASHBOARD_BY_ROLE[admin.role],
+		};
+	}
+
 	async findById(adminId: number): Promise<AuthenticatedAdmin | null> {
 		const admin = await this.admins.findById(adminId);
 		if (!admin || !isAdminRole(admin.role)) return null;

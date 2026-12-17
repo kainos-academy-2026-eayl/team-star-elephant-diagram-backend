@@ -14,6 +14,13 @@ import { productRepository, type ProductRepository } from './repositories/produc
 import { prismaUserRepository, type UserRepository } from './repositories/userRepository';
 import { prismaAdminUserRepository, type adminRepository } from './repositories/adminRepository';
 import { AdminUserService } from './services/AdminUserService';
+import {
+	AdminSsoService,
+	loadAdminSsoConfigFromEnv,
+	type AdminSsoConfig,
+	type EntraCodeExchanger,
+	type EntraIdTokenVerifier,
+} from './services/adminSsoService';
 import { createTokenService, type TokenService } from './services/tokenService';
 import { adminController } from './controllers/adminController';
 import { BasketService } from './services/basketService';
@@ -62,6 +69,10 @@ export interface AppDependencies {
 	mfaRepository?: MfaRepository;
 	mfaEmailDelivery?: MfaEmailDelivery;
 	mfaNow?: () => number;
+	adminSsoConfig?: AdminSsoConfig | null;
+	entraCodeExchanger?: EntraCodeExchanger;
+	entraIdTokenVerifier?: EntraIdTokenVerifier;
+	adminSsoNow?: () => number;
 	breachedPasswordChecker?: BreachedPasswordChecker;
 	startReservationExpirationJob?: boolean;
 	adminInventoryService?: InventoryService;
@@ -89,6 +100,10 @@ export function createApp({
 	mfaRepository = prismaMfaRepository,
 	mfaEmailDelivery = createMfaEmailDelivery(),
 	mfaNow = () => Date.now(),
+	adminSsoConfig = loadAdminSsoConfigFromEnv(),
+	entraCodeExchanger,
+	entraIdTokenVerifier,
+	adminSsoNow = () => Date.now(),
 	breachedPasswordChecker = createBreachedPasswordChecker(),
 	startReservationExpirationJob = true,
 	adminInventoryService = new InventoryService(prisma),
@@ -121,6 +136,14 @@ export function createApp({
 	const userService = new UserService(userRepository, breachedPasswordChecker);
 	const basketService = new BasketService(productsRepository, basketRepository);
 	const adminService = new AdminUserService(adminRepository, userRepository, basketService);
+	const adminSsoService = new AdminSsoService(
+		adminService,
+		adminSsoConfig,
+		process.env.ADMIN_ACCESS_TOKEN_SECRET ?? process.env.JWT_SECRET ?? '',
+		entraCodeExchanger,
+		entraIdTokenVerifier,
+		adminSsoNow,
+	);
 	const sessions = new AuthSessionService(tokenService, refreshSessionRepository);
 	const mfaService = new MfaService(mfaRepository, userRepository, tokenService, mfaEmailDelivery, mfaNow);
 
@@ -141,7 +164,7 @@ export function createApp({
 	app.use('/basket', createBasketRouter(basketService, tokenService));
 	app.use('/checkout', createCheckoutRouter(reservationService, tokenService));
 	app.use('/payment', createPaymentRouter(orderService, tokenService));
-	app.use(adminController(adminService, tokenService, sessions, productService, authRateLimitOptions));
+	app.use(adminController(adminService, tokenService, sessions, productService, authRateLimitOptions, adminSsoService));
 	app.use('/api/admin/inventory', createInventoryRouter(adminInventoryService, adminService, tokenService));
 	app.use(authController(sessions, adminService, userService, authRateLimitOptions));
 	app.use(passwordResetController(new PasswordResetService(userRepository, passwordResetRepository, passwordResetDelivery, breachedPasswordChecker)));

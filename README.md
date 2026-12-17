@@ -900,6 +900,29 @@ node --import tsx --test test/passwordResetDatabase.test.mjs
 
 The database test refuses non-local or non-test database names.
 
+### Staff company SSO with mandatory MFA (KAN-47)
+
+Staff/admin login uses Microsoft Entra ID OIDC (Authorization Code + PKCE S256)
+with mandatory MFA. Local username/password admin login (`POST /admin/login`) is
+permanently rejected with HTTP `403`.
+
+- **Identity mapping:** Each staff account in `AdminUser` is linked explicitly to
+  an individual Entra identity `(tenant_id, object_id)` via `AdminSsoIdentity`.
+  Existing database roles (`AdminUser.role`) and RBAC permissions are preserved.
+- **Endpoints:**
+  - `POST /admin/sso/start` accepts `{ redirectUri, returnTo? }` (origin checked
+    against `ENTRA_ALLOWED_REDIRECT_ORIGINS` / `FRONTEND_BASE_URL`) and returns
+    the Entra authorization URL requesting `id_token.amr` plus an encrypted
+    10-minute `stateToken`.
+  - `POST /admin/sso/exchange` verifies `stateToken`, exchanges the authorization
+    code with PKCE, validates the Entra ID token signature/issuer/audience/nonce
+    against the tenant JWKS, enforces MFA (`amr` contains `"mfa"` or
+    `"multipleauthn"`, plus optional `ENTRA_REQUIRED_ACR`), resolves the mapped
+    `AdminUser`, and issues standard admin access + refresh credentials.
+- **Configuration:** Set `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, and
+  `ENTRA_CLIENT_SECRET` (plus optional `ENTRA_ALLOWED_REDIRECT_ORIGINS` and
+  `ENTRA_REQUIRED_ACR`). If unconfigured, SSO endpoints fail closed with `503`.
+
 ### Customer optional MFA (KAN-46)
 
 Customers can optionally enable multi-factor authentication on their account page
