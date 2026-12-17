@@ -33,9 +33,16 @@ export interface ShippingAddress {
 
 export type UserStatus = 'ACTIVE' | 'SUSPENDED';
 
+export type MfaMethod = 'EMAIL' | 'TOTP';
+
 export interface User extends NewUser {
   userId: number;
   email: string;
   passwordHash: string;
   status: UserStatus;
+  mfaEnabled?: boolean;
+  mfaMethod?: MfaMethod | null;
+  mfaTotpSecretEncrypted?: string | null;
+  mfaLastTotpStep?: number | null;
+  mfaEnabledAt?: Date | null;
 }

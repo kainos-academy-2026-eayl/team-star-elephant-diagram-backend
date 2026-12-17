@@ -1,8 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { hkdfSync, randomUUID } from 'node:crypto';
 import { errors, jwtVerify, SignJWT, type JWTPayload } from 'jose';
+import type { MfaMethod } from '../models/user';
 
 export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 export const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
+export const MFA_PENDING_TOKEN_TTL_SECONDS = 5 * 60;
 const ISSUER = 'star-elephant';
 const AUDIENCE = 'star-elephant-api';
 
@@ -20,11 +22,20 @@ export interface RefreshTokenPayload extends JWTPayload {
 	sessionId: string;
 	exp: number;
 }
+export interface MfaPendingTokenPayload extends JWTPayload {
+	kind: 'customer_mfa_pending';
+	tokenUse: 'mfa_pending';
+	userId: number;
+	challengeId: string;
+	method: MfaMethod;
+	exp: number;
+}
 
 export class TokenService {
 	private readonly accessKey: Uint8Array;
 	private readonly refreshKey: Uint8Array;
 	private readonly customerKey: Uint8Array;
+	private readonly mfaPendingKey: Uint8Array;
 
 	constructor(
 		accessSecret: string,
@@ -41,6 +52,10 @@ export class TokenService {
 		this.accessKey = new TextEncoder().encode(accessSecret);
 		this.refreshKey = new TextEncoder().encode(refreshSecret);
 		this.customerKey = new TextEncoder().encode(customerSecret);
+		// Cryptographically isolated signing key so a pending-login token can never verify as an access or refresh token.
+		this.mfaPendingKey = new Uint8Array(
+			hkdfSync('sha256', customerSecret, '', 'star-elephant:mfa-pending-token:v1', 32),
+		);
 	}
 
 	signAccessToken(
@@ -80,6 +95,53 @@ export class TokenService {
 			now,
 			Math.floor(expiresAt.getTime() / 1000),
 		);
+	}
+
+	signMfaPendingToken(
+		challenge: { userId: number; challengeId: string; method: MfaMethod },
+		expiresAt: Date,
+		now = Date.now(),
+	): Promise<string> {
+		return this.sign(
+			{
+				kind: 'customer_mfa_pending',
+				tokenUse: 'mfa_pending',
+				userId: challenge.userId,
+				challengeId: challenge.challengeId,
+				method: challenge.method,
+			},
+			String(challenge.userId),
+			this.mfaPendingKey,
+			now,
+			Math.floor(expiresAt.getTime() / 1000),
+		);
+	}
+
+	async verifyMfaPendingToken(
+		token: string,
+		now = Date.now(),
+	): Promise<MfaPendingTokenPayload | null> {
+		const payload = await this.verify(token, this.mfaPendingKey, now);
+		if (
+			payload?.tokenUse !== 'mfa_pending' ||
+			payload.kind !== 'customer_mfa_pending' ||
+			!this.validId(payload.userId) ||
+			payload.sub !== String(payload.userId) ||
+			typeof payload.challengeId !== 'string' ||
+			(payload.method !== 'EMAIL' && payload.method !== 'TOTP') ||
+			typeof payload.exp !== 'number'
+		) {
+			return null;
+		}
+		return {
+			...payload,
+			kind: 'customer_mfa_pending',
+			tokenUse: 'mfa_pending',
+			userId: payload.userId,
+			challengeId: payload.challengeId,
+			method: payload.method,
+			exp: payload.exp,
+		};
 	}
 
 	async verifyAccessToken(

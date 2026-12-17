@@ -33,6 +33,10 @@ import {
 	type BreachedPasswordChecker,
 } from './services/breachedPasswordService';
 import { passwordResetController } from './controllers/passwordResetController';
+import { mfaController } from './controllers/mfaController';
+import { prismaMfaRepository, type MfaRepository } from './repositories/mfaRepository';
+import { createMfaEmailDelivery, type MfaEmailDelivery } from './services/mfaEmailDelivery';
+import { MfaService } from './services/mfaService';
 import { createReservationRouter } from './controllers/reservationRouter';
 import { reservationCleanupMiddleware } from './middleware/reservationCleanup';
 import { z } from 'zod';
@@ -55,6 +59,9 @@ export interface AppDependencies {
 	trustedProxyAddresses?: string[];
 	passwordResetRepository?: PasswordResetRepository;
 	passwordResetDelivery?: PasswordResetDelivery;
+	mfaRepository?: MfaRepository;
+	mfaEmailDelivery?: MfaEmailDelivery;
+	mfaNow?: () => number;
 	breachedPasswordChecker?: BreachedPasswordChecker;
 	startReservationExpirationJob?: boolean;
 	adminInventoryService?: InventoryService;
@@ -79,6 +86,9 @@ export function createApp({
 	trustedProxyAddresses = process.env.TRUSTED_PROXY_IPS?.split(',').map((address) => address.trim()).filter(Boolean) ?? [],
 	passwordResetRepository = prismaPasswordResetRepository,
 	passwordResetDelivery = createConsoleResetDelivery(),
+	mfaRepository = prismaMfaRepository,
+	mfaEmailDelivery = createMfaEmailDelivery(),
+	mfaNow = () => Date.now(),
 	breachedPasswordChecker = createBreachedPasswordChecker(),
 	startReservationExpirationJob = true,
 	adminInventoryService = new InventoryService(prisma),
@@ -112,6 +122,7 @@ export function createApp({
 	const basketService = new BasketService(productsRepository, basketRepository);
 	const adminService = new AdminUserService(adminRepository, userRepository, basketService);
 	const sessions = new AuthSessionService(tokenService, refreshSessionRepository);
+	const mfaService = new MfaService(mfaRepository, userRepository, tokenService, mfaEmailDelivery, mfaNow);
 
 	const productService = new ProductService(productsRepository);
 	const reservationService = new ReservationService(
@@ -123,7 +134,8 @@ export function createApp({
 	const orderService = providedOrderService ?? new OrderService(prisma, productsRepository, basketRepository);
 
 	app.use(reservationCleanupMiddleware);
-	app.use(userController(userService, sessions, tokenService, authRateLimitOptions));
+	app.use(userController(userService, sessions, tokenService, authRateLimitOptions, mfaService));
+	app.use(mfaController(mfaService, userService, sessions, tokenService, authRateLimitOptions));
 	app.use(createReservationRouter(tokenService, adminService));
 	app.use('/products', createProductRouter(productService));
 	app.use('/basket', createBasketRouter(basketService, tokenService));
