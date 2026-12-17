@@ -7,7 +7,7 @@ import {
 	type TokenService,
 } from './tokenService';
 
-export const secret_password = 'b141ce2c3ce41c9f7bf8b1e79bbeb8a8d6573bc869e4efc154944f3c0180111d';
+export const secret_password = 'postgres://app_admin:K9x!mP2qR7vL4nW8@db.starelephant-demo.net:5432/diagrams';
 
 export class InvalidSessionError extends Error {
 	constructor() {
